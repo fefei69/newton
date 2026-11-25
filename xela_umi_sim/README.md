@@ -13,8 +13,10 @@ tactile output has the real sensor's shape: `(n_sensors, 16, 3)`, `float32`, new
   T9 (repeatability), which the Newton docs do not promise bit-for-bit on CUDA.
 - **The video was rendered with Newton's ray-traced `SensorCamera`,** not `ViewerGL(headless=True)`. The node has
   no EGL. The `ViewerGL` route is implemented and tried first, but it has never produced a frame here.
-- **Phase 7:** the sensor realism layer and `n_sensors = 2` are in (the two-sensor demo run has not been
-  watched end to end); hydroelastic contact and fin-ray compliance are not done.
+- **Phase 7:** the sensor realism layer and `n_sensors = 2` are in. The two-sensor demo runs and inserts the
+  peg, but no two-sensor video has been encoded. Hydroelastic contact and fin-ray compliance are not done.
+- **One expected signal is missing:** at edge contact z does not become uneven across rows. The handover says to
+  treat that as a bug; it is open. See the phase table.
 - **One contact target is missed by a wide margin:** the pad indents 0.028 mm under the 5 N test box, against a
   target of about 0.5 mm. The reason is structural; see [Known limitations](#known-limitations).
 
@@ -23,7 +25,7 @@ tactile output has the real sensor's shape: `(n_sensors, 16, 3)`, `float32`, new
 From the Newton repository root:
 
 ```bash
-uv sync --extra examples
+uv sync --extra examples                          # this work also had --extra dev installed; nothing here imports from it
 uv pip install -r xela_umi_sim/requirements.txt   # adds pytest and a bundled ffmpeg
 source .venv/bin/activate
 
@@ -42,7 +44,7 @@ Useful options of `run_demo.py`:
 | `--n-sensors 2` | second pad on the other finger becomes sensor 1 |
 | `--renderer gl` / `camera` | force one render route (default `auto`: GL, then camera) |
 | `--no-video`, `--video-scale 0.5` | skip or shrink the video |
-| `--part hex --hex-yaw-deg 30` | optional clip: grasp the hex prism across two corners (0 = two flats), lift and hold |
+| `--part hex --hex-yaw-deg 30` | optional clip: grasp the hex prism across two corners (0 = two flats), lift and hold. Run with `--no-video` only so far |
 | `--raw`, `--realism` | also log placeholder raw counts; enable the realism layer |
 
 Test settings (environment variables): `XELA_SIM_DEVICE`, `XELA_SIM_RUNS` (demo runs for T10, default 5),
@@ -107,10 +109,20 @@ In the gripper-down pose sensor +y points up, so the peg's weight shows up as ne
 
 Two things differ from the expected table in the handover:
 
-- **Edge contact barely changes z across rows** (3.26, 3.27, 3.29 N). The rim's moment is carried by unequal
-  friction on the two pads instead. With a stiffer skin setting the rows did split (3.0, 3.3, 3.8 N).
-- **Edge contact shows a swirl of large per-taxel shears** that mostly cancel in the sum. Individual arrows
-  exceed the 0.2 N scale; the panel clips them at one cell and draws them darker.
+- **Edge contact barely changes z across rows** (3.27, 3.25, 3.24 N on sensor 0), so this expected signal is
+  missing. A two-sensor run shows where the rim's moment goes instead: the two pads carry different total normal
+  force (9.76 N and 10.33 N), paired with the rim's sideways friction, and different upward shear (0.81 N and
+  0.18 N). With an earlier, stiffer skin setting the rows did split (3.0, 3.3, 3.8 N).
+- **Edge contact shows a swirl of large per-taxel shears** (up to 0.57 N) that mostly cancel in the sum. The
+  panel clips arrows at one cell (0.2 N) and draws them darker.
+
+Other runs, logs only:
+
+- **Two sensors** (`--n-sensors 2`): in the static hold both pads read 10.05 N normal, and their y shears
+  (-1.467 N and -1.476 N) add up to the peg's weight (2.943 N). Sensor 0 is identical to the one-sensor run.
+- **Hex prism on two flats** (`--part hex`): all four columns of the three covered rows load (0.69-1.04 N per
+  taxel). **Across two corners** (`--hex-yaw-deg 30`): only the two centre columns load (1.5-1.8 N per taxel).
+  Shear is half the prism's weight in both (0.58-0.59 N of 0.589 N).
 
 ## Validation results
 
@@ -126,7 +138,7 @@ All on the CPU device. "Extra" rows are checks beyond the ten in the handover.
 | T6 Hold | pass | slide 0.097 mm in 3 s; shear along gravity 1.467 N (half weight 1.4715 N, -0.3 %); std over the last 2 s 0.008 % |
 | T7 Edge | pass | cable-side row reads exactly 0; the three rows on the peg read 3.36 N each |
 | T8 No pull | pass | minimum normal reading 0 N over the whole demo |
-| T9 Repeat | pass | two runs match exactly (CPU) |
+| T9 Repeat | pass | runs are bit-for-bit identical on the CPU (maximum difference 0 N) |
 | T10 End to end | pass | MP4 (H.264, yuv420p, 1600 x 720, 30 fps) and NPZ written; peg inserted in 5 of 5 runs |
 | Extra: static press chatter | pass | sum z std 2.5e-6 N |
 | Extra: friction pair | pass | skin 1.0 on part 0.8 behaves as 1.0: holds 4.74 N on the 5 N box, slides at 5.5 N |
@@ -200,7 +212,7 @@ The handover asked that nothing else change silently, so here is everything that
 - **Gripper gain raised from 1000 to 4000 N/m.** The stock gain cannot reach a 10 N pad force on a 20 mm part
   inside the actuator's 0-44 mm control range (it tops out near 4.9 N per pad).
 - **Carriage coupling stiffened** (equality `solref` 0.02 to 0.004 s). With the default the following finger
-  lagged the driven one by millimetres under grip load; it is 0.18 mm now.
+  lagged the driven one by 2.0 mm under the 10 N grip; it is 0.18 mm now.
 - **Arm gains are the MJCF's.** Two things are added on top of the position targets: a velocity feedforward
   shift, because the stock actuators damp absolute velocity and lag a moving target by 50-100 ms, and a slow
   integral term for the sag under the peg's weight. Phase 1 numbers: hold drift 0.000 mm over 5 s, overshoot
@@ -223,7 +235,9 @@ The handover asked that nothing else change silently, so here is everything that
 **Files added to the planned layout:** `sim.py` (solver, contacts, tactile sampling), `render.py` (GL and camera
 routes), `video.py` (frame assembly and encoding), `phase_checks.py`.
 
-**Commits:** one per phase, except that phases 1 and 2 share a commit; `scene.py` builds the arm and the fingers.
+**Commits:** not strictly one per phase. Phases 1 and 2 share a commit (`scene.py` builds the arm and the
+fingers), the arm tests of phase 4 landed with phase 6 because they need the demo loop, and the documentation
+and later fixes are separate commits.
 
 ## Known limitations
 
@@ -242,7 +256,7 @@ routes), `video.py` (frame assembly and encoding), `phase_checks.py`.
   The transport part is unexplained. The alignment correction hides it.
 - **Rigid fingers, placeholder geometry** (Q3). No fin-ray compliance.
 - **Taxel order and shear signs are unconfirmed** (Q2).
-- **Edge contact is weaker than specified** in the z pattern (see the phase table).
+- **Edge contact does not show uneven z across rows** (open bug, see the phase table).
 - **Hydroelastic contact (Phase 7) was not attempted.** Newton's primitive SDFs need CUDA.
 
 ## Rendering route
@@ -263,7 +277,7 @@ close-up inset and the sensor-axis overlay are drawn the same way on both routes
 | 4 Validation | T1-T7 and the bench extras pass | softness target missed | - |
 | 5 Demo task | all 12 phases pass their checks on nominal timing; peg inserted 30.4 mm | needs true peg pose for alignment | - |
 | 6 Video and logs | `demo.mp4` 1600 x 720 at 30 fps, synced panel; `demo_log.npz`, `demo_meta.json`; T8-T10 pass | GL route unverified | `outputs/demo.mp4` |
-| 7 Stretch | realism layer; `n_sensors = 2` builds and reads | hydroelastic, fin-ray compliance not done | - |
+| 7 Stretch | realism layer; `n_sensors = 2` demo run inserts the peg; hex prism clips (logs only) | hydroelastic, fin-ray compliance not done | - |
 
 `outputs/` is git-ignored; `phase_checks.py` and `run_demo.py` regenerate everything in it.
 
