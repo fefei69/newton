@@ -166,9 +166,9 @@ class DemoController:
 
     # ------------------------------------------------------------------ plan
     def _plan(self, durations: dict[str, float], stop_after: str | None) -> list[Phase]:
-        cfg, dc, pc = self.cfg, self.dc, self.cfg.parts
+        cfg, dc = self.cfg, self.dc
         base = np.array(cfg.base_position)
-        part_height = pc.peg_size[2] if self.scene.peg_body >= 0 else pc.hex_height
+        part_height = self.scene.part_height
         self.part_height = part_height
         table = cfg.table.height
         start = np.array(self.scene.peg_start)
@@ -273,7 +273,7 @@ class DemoController:
         err = float(np.linalg.norm(tcp - self.tcp_target))
         width = self.opening()
         force = self.pad_force()
-        part_width = self.cfg.parts.peg_size[1] if self.scene.peg_body >= 0 else self.cfg.parts.hex_across_flats
+        part_width = self.scene.part_width
         held = abs(width - part_width) < 0.003 and force > 0.3 * gc.grip_force
         rise = float(self.part_pose()[2]) - self.part_start_height
         name = phase.name

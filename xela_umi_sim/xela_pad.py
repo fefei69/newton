@@ -227,27 +227,33 @@ class XelaReadout:
         f_world = self.sensor.total_force.numpy().astype(np.float64).reshape(self.n_sensors, N_TAXELS, 3)
         body_q = state.body_q.numpy()
 
-        out = np.empty((self.n_sensors, N_TAXELS, 3), dtype=np.float64)
+        ideal = np.empty((self.n_sensors, N_TAXELS, 3), dtype=np.float64)  # sim-grid order
         for s, pad in enumerate(self.pads):
             _, r_ws = sensor_pose_world(pad, body_q)
             f_s = f_world[s] @ r_ws  # rows are R_ws^T @ f_world: force on the skin in the sensor frame
-            grid = f_s * self.sign  # pressing pushes the skin along -z; the sign makes a press read positive
-            if self.model is not None:
-                grid = self.model.apply(grid.reshape(GRID, GRID, 3), s).reshape(N_TAXELS, 3)
-            out[s, self.order] = grid
+            ideal[s] = f_s * self.sign  # pressing pushes the skin along -z; the sign makes a press read positive
 
-        z = out[..., 2]
+        # a pulling normal force is a physics bug; check it on the solver's forces, before any noise is added
+        z_ideal = ideal[..., 2]
         self.samples += 1
-        self.min_z = min(self.min_z, float(z.min()))
-        negative = int((z < -sc.negative_z_tolerance).sum())
+        self.min_z = min(self.min_z, float(z_ideal.min()))
+        negative = int((z_ideal < -sc.negative_z_tolerance).sum())
         if negative:
             if self.negative_z_count == 0:
                 logger.error(
                     "tactile bug: normal force %.4g N is below -%.1e N (pulling contact)",
-                    z.min(),
+                    z_ideal.min(),
                     sc.negative_z_tolerance,
                 )
             self.negative_z_count += negative
+
+        out = np.empty_like(ideal)
+        for s in range(self.n_sensors):
+            grid = ideal[s]
+            if self.model is not None:
+                grid = self.model.apply(grid.reshape(GRID, GRID, 3), s).reshape(N_TAXELS, 3)
+            out[s, self.order] = grid
+        z = out[..., 2]
         self.saturated_count += int((z > sc.fz_max).sum())
         np.clip(z, 0.0, sc.fz_max, out=z)
 

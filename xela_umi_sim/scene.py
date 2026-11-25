@@ -59,6 +59,10 @@ class Scene:
     """World position of the peg centre at the start."""
     part_body: int = -1
     """Body the demo grasps (peg or hex prism)."""
+    part_width: float = 0.0
+    """Width of that part along the gripper's closing axis [m]."""
+    part_height: float = 0.0
+    """Height of that part [m]."""
 
     # --- bench scene ---
     probe_body: int = -1
@@ -429,12 +433,18 @@ def build_scene(cfg: Config, part: str = "peg", with_fixture: bool = True, hex_y
     base = cfg.base_position
     pc = cfg.parts
     peg_body = hex_body = -1
+    part_width = part_height = 0.0
     start = (base[0] + pc.peg_xy[0], base[1] + pc.peg_xy[1], cfg.table.height + 0.5 * pc.peg_size[2])
     if part == "peg":
         peg_body = _add_peg(builder, cfg, start)
+        part_width, part_height = pc.peg_size[1], pc.peg_size[2]
     elif part == "hex":
         start = (start[0], start[1], cfg.table.height + 0.5 * pc.hex_height)
         hex_body = _add_hex(builder, cfg, start, hex_yaw)
+        # extent of the yawed hexagon along the closing axis (world y): its vertices sit at yaw + k * 60 deg
+        radius = pc.hex_across_flats / math.sqrt(3.0)
+        part_width = 2.0 * radius * max(abs(math.sin(hex_yaw + k * math.pi / 3.0)) for k in range(3))
+        part_height = pc.hex_height
     elif part != "none":
         raise ValueError(f"unknown part {part!r}")
     hole_centre = (0.0, 0.0, 0.0)
@@ -463,6 +473,8 @@ def build_scene(cfg: Config, part: str = "peg", with_fixture: bool = True, hex_y
         peg_body=peg_body,
         hex_body=hex_body,
         part_body=peg_body if part == "peg" else hex_body,
+        part_width=part_width,
+        part_height=part_height,
         hole_centre=hole_centre,
         peg_start=start,
     )

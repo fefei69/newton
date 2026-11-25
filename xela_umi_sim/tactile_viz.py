@@ -119,7 +119,7 @@ class TactilePanel:
         """Cell size, x origin of each sensor's grid and y origin, in layout pixels."""
         if self.n_sensors == 1:
             return 74.0, [62.0], 64.0
-        return 54.0, [44.0, 44.0 + 4 * 54.0 + 36.0], 96.0
+        return 50.0, [58.0, 58.0 + 4 * 50.0 + 62.0], 92.0
 
     def _draw_map_static(self) -> Image.Image:
         k = self.k
@@ -154,13 +154,16 @@ class TactilePanel:
             y = bar_top + (1.0 - value / self.vc.normal_scale) * bar_h
             draw.text((bar_x + bar_w + 8 * k, y), f"{value:g}", fill=TEXT_SECONDARY, font=tiny, anchor="lm")
         draw.text((bar_x - 4 * k, bar_top - 16 * k), "normal z [N]", fill=TEXT, font=tiny, anchor="lm")
-        # shear legend: an arrow one cell long
-        ly = bar_top + bar_h + 44 * k
-        draw.text((bar_x - 4 * k, ly - 20 * k), f"shear {self.vc.shear_scale:g} N", fill=TEXT, font=tiny, anchor="lm")
-        _arrow(
-            draw, (bar_x - 4 * k, ly), (bar_x - 4 * k + cell * k, ly), SHEAR_COLOUR, self._px(3), 10 * k, outline=TEXT
-        )
-        draw.text((bar_x - 4 * k, ly + 22 * k), "darker: above scale", fill=TEXT_SECONDARY, font=tiny, anchor="lm")
+        # shear legend: an arrow one cell long (beside the colour bar, or below the grids when there are two)
+        if self.n_sensors == 1:
+            lx, ly = bar_x - 4 * k, bar_top + bar_h + 44 * k
+            draw.text((lx, ly - 20 * k), f"shear {self.vc.shear_scale:g} N", fill=TEXT, font=tiny, anchor="lm")
+            draw.text((lx, ly + 22 * k), "darker: above scale", fill=TEXT_SECONDARY, font=tiny, anchor="lm")
+        else:
+            lx, ly = x_origins[0] * k, (y0 + 4 * cell + 52) * k
+            text = f"shear {self.vc.shear_scale:g} N (darker: above scale)"
+            draw.text((lx + (cell + 14) * k, ly), text, fill=TEXT, font=tiny, anchor="lm")
+        _arrow(draw, (lx, ly), (lx + cell * k, ly), SHEAR_COLOUR, self._px(3), 10 * k, outline=TEXT)
         return img
 
     def map_image(self, forces: np.ndarray, phase_name: str, phase_number: int, t: float) -> np.ndarray:
@@ -257,25 +260,20 @@ class TactilePanel:
                 draw.line([(left * k, y), (right * k, y)], fill=GRID, width=SS)
                 draw.text(((left - 6) * k, y), f"{frac * vmax:g}", fill=TEXT_SECONDARY, font=tiny, anchor="rm")
             draw.text(((left + 6) * k, (top + 9) * k), name, fill=TEXT, font=label, anchor="lm")
-            for s in range(self.n_sensors):
+            for s in reversed(range(self.n_sensors)):  # sensor 0 last, so it stays on top
                 ys = (bottom - np.clip(values[:, s] / vmax, 0.0, 1.0) * plot_h) * k
                 points = list(zip(x_of(self.t).tolist(), ys.tolist(), strict=True))
                 if len(points) > 1:
                     shade = colour if s == 0 else tuple(int(0.5 * c + 0.5 * 255) for c in colour)
                     draw.line(points, fill=shade, width=self._px(2), joint="curve")
-        if self.n_sensors > 1:
-            draw.text(
-                (right * k, (tops[0] + 9) * k),
-                "dark: sensor 0   light: sensor 1",
-                fill=TEXT_SECONDARY,
-                font=tiny,
-                anchor="rm",
-            )
         # time axis
         axis_y = (tops[1] + plot_h + 6) * k
         for tick in np.arange(0.0, self.t_end + 1.0e-9, 2.0 if self.t_end > 6.0 else 1.0):
             draw.text((float(x_of(tick)), axis_y + 8 * k), f"{tick:g}", fill=TEXT_SECONDARY, font=tiny, anchor="mm")
         draw.text((right * k, axis_y + 24 * k), "time [s]", fill=TEXT_SECONDARY, font=tiny, anchor="rm")
+        if self.n_sensors > 1:
+            legend = "dark line: sensor 0   light line: sensor 1"
+            draw.text((left * k, axis_y + 24 * k), legend, fill=TEXT_SECONDARY, font=tiny, anchor="lm")
         return img.resize((self.width, self.plot_height), Image.LANCZOS), geom
 
     def plot_image(self, t: float, sample: int) -> np.ndarray:
