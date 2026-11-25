@@ -12,7 +12,8 @@ tactile output has the real sensor's shape: `(n_sensors, 16, 3)`, `float32`, new
   `cpu` device. The code picks CUDA automatically when it is available, but that path is unverified, including
   T9 (repeatability), which the Newton docs do not promise bit-for-bit on CUDA.
 - **The video was rendered with Newton's ray-traced `SensorCamera`,** not `ViewerGL(headless=True)`. The node has
-  no EGL. The `ViewerGL` route is implemented and tried first, but it has never produced a frame here.
+  no EGL. The `ViewerGL` route is implemented and tried first, but it has never produced a frame here. The
+  camera sensor's shading is basic, so the picture is plain; see [Rendering route](#rendering-route).
 - **Phase 7:** the sensor realism layer and `n_sensors = 2` are in. The two-sensor demo runs and inserts the
   peg, but no two-sensor video has been encoded. Hydroelastic contact and fin-ray compliance are not done.
 - **One expected signal is missing:** at edge contact z does not become uneven across rows. The handover says to
@@ -50,8 +51,9 @@ Useful options of `run_demo.py`:
 Test settings (environment variables): `XELA_SIM_DEVICE`, `XELA_SIM_RUNS` (demo runs for T10, default 5),
 `XELA_SIM_VIDEO_SCALE` (default 1.0).
 
-On the 2-core CPU node used here `run_demo.py` takes about 5 min: 1.7 min to simulate (13,000 steps at about
-7.6 ms each) and the rest to render and encode. The full test suite takes 12.5 min.
+On the 2-core CPU node used here `run_demo.py` takes about 9 min: 1.7 min to simulate (13,000 steps at about
+7.6 ms each) and the rest to render at 4 rays per pixel and encode. The full test suite took 17 min, measured
+with a second job on the same two cores for half of that time.
 
 ## Versions
 
@@ -264,9 +266,28 @@ and later fixes are separate commits.
 ## Rendering route
 
 `render.py` tries `ViewerGL(headless=True)` + `get_frame()` first (it sets `pyglet.options["headless"] = True`,
-which that viewer needs on a machine without a display) and falls back to `newton.sensors.SensorCamera`, Newton's
-Warp ray tracer. **This work used the camera route for every image**, because the node has no EGL library. The
-close-up inset and the sensor-axis overlay are drawn the same way on both routes.
+which that viewer needs on a machine without a display) and falls back to `newton.sensors.SensorCamera`.
+**This work used the camera route for every image**, because the node has no EGL library. The close-up inset and
+the sensor-axis overlay are drawn the same way on both routes.
+
+`SensorCamera` is Newton's camera *sensor*: a Warp ray tracer built to produce observations for policies, not
+presentation renders. It has diffuse shading, one directional light with hard-edged shadows and a two-colour
+ambient term. It has no specular highlights, soft shadows or ambient occlusion, so the picture stays flat
+compared with the GL viewer whatever the settings.
+
+Within that, `config.py` (`video.*`, `arm.color`, `arm.smooth_shading_angle_deg`) sets what can be set:
+
+| Setting | Value | Why |
+|---|---|---|
+| `anti_aliasing`, `samples` | `"msaa"`, 4 rays per pixel | one ray per pixel gives jagged edges; `"ssaa"` is cleaner still and about 1.6 times slower |
+| `light_direction` | from in front of the arm | keeps the arm's shadow off the peg and fixture |
+| `ambient_sky`, `ambient_ground` | 0.5, 0.2 | the renderer's default (0.2, 0.05) leaves unlit sides nearly black |
+| arm colour | mid grey, not the MJCF's near-black | a black arm renders as a silhouette with no visible form |
+| arm mesh normals | smoothed below 35 deg | the STL meshes have no normals, so every triangle was shaded flat |
+| `checker_floor` | on | depth cue behind the table |
+
+These are display-only: the physics log is byte-for-byte the same with and without them. The first version of
+the video had none of them (one ray per pixel, default lighting, flat-shaded dark arm).
 
 ## Progress log
 
