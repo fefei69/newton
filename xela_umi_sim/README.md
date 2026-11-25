@@ -1,13 +1,14 @@
 # xela_umi_sim
 
 Newton simulation of the lab's Trossen WidowX AI (WXAI) arm on a table, with a UMI-style fin-ray gripper that
-carries one XELA uSPa44 tactile pad. The arm picks up a 300 g square peg and inserts it into a fixture. The
-tactile output has the real sensor's shape: `(n_sensors, 16, 3)`, `float32`, newtons, sensor frame.
+carries one XELA uSPa44 tactile pad. The arm picks up a 300 g square peg and inserts it into a fixture until
+the pad feels the peg land on the bottom. The tactile output has the real sensor's shape:
+`(n_sensors, 16, 3)`, `float32`, newtons, sensor frame.
 
 ## Status
 
 - **Phases 0-6 are implemented and pass on the CPU.** `python xela_umi_sim/run_demo.py` writes the video and the
-  logs, and `pytest xela_umi_sim/tests` passes: 17 tests, covering T1-T10 plus six extra checks.
+  logs, and `pytest xela_umi_sim/tests` passes: 18 tests, covering T1-T10 plus seven extra checks.
 - **Nothing has been run on a GPU.** The machine this was built on has no NVIDIA GPU, so everything ran on Warp's
   `cpu` device. The code picks CUDA automatically when it is available, but that path is unverified, including
   T9 (repeatability), which the Newton docs do not promise bit-for-bit on CUDA.
@@ -51,8 +52,8 @@ Useful options of `run_demo.py`:
 Test settings (environment variables): `XELA_SIM_DEVICE`, `XELA_SIM_RUNS` (demo runs for T10, default 5),
 `XELA_SIM_VIDEO_SCALE` (default 1.0).
 
-On the 2-core CPU node used here `run_demo.py` takes about 9 min: 1.7 min to simulate (13,000 steps at about
-7.6 ms each) and the rest to render at 4 rays per pixel and encode. The full test suite took 17 min, measured
+On the 2-core CPU node used here `run_demo.py` takes about 9 min: 1.7 min to simulate (13,590 steps at about
+7.6 ms each) and the rest to render at 4 rays per pixel and encode. The full test suite took 18 min, measured
 with a second job on the same two cores for half of that time.
 
 ## Versions
@@ -105,9 +106,18 @@ In the gripper-down pose sensor +y points up, so the peg's weight shows up as ne
 | 7 | static hold | 5.5-7 | 10.05 | -0.02 | -1.47 | shear constant at half the peg's weight (1.47 N) |
 | 8 | transport | 7-9 | 10.07 | 0.05 | -1.41 | x shear wobbles by up to 0.7 N while the move speeds up and slows down |
 | 9 | edge contact | 9-10 | 9.83 | -0.63 | +0.48 | y shear drops and reverses when the peg lands on the rim; a short spike in total shear at touch-down |
-| 10 | insert | 10-11.5 | 10.05 | 0.13 | -1.55 | shear returns to the hanging value, with small changes from wall friction |
-| 11 | release | 11.5-12 | 0 | 0 | 0 | back to zero |
-| 12 | retreat | 12-13 | 0 | 0 | 0 | zero |
+| 10 | insert | 10-12.09 | 10.02 | -0.02 | -1.23 | y shear stays at the hanging value (-1.52 N) all the way down; at touch-down (t = 11.78 s) it jumps to +2.18 N, is still at +0.28 N one sample later and the tactile stop fires (t = 11.79 s); held there it settles at -1.11 N |
+| 11 | release | 12.09-12.59 | 0 | 0 | 0 | back to zero |
+| 12 | retreat | 12.59-13.59 | 0 | 0 | 0 | zero |
+
+The insert phase is a guarded move with no target depth (added after the handover, on request). The peg goes
+down at 25 mm/s until the sensing pad's shear has swung upward by at least 1 N from its free-hanging value,
+which is the peg's weight coming off the fingers as it lands on the bottom of the hole. Two consecutive samples
+must exceed the threshold. In the default run the swing is 3.70 N on the touch-down sample and 1.81 N on the
+next, so the stop fires 10 ms after touch-down, with the commanded position 0.25 mm past the bottom (31.25 mm
+for a 31 mm hole). After the stop the tool holds its commanded position: the bottom then carries about a
+quarter of the peg's weight and the fingers the rest. The panel's time series marks the stop; its shear trace is a magnitude, so the
+change of direction shows in the taxel arrows, not in the trace.
 
 Two things differ from the expected table in the handover:
 
@@ -145,6 +155,7 @@ All on the CPU device. "Extra" rows are checks beyond the ten in the handover.
 | Extra: static press chatter | pass | sum z std 2.5e-6 N |
 | Extra: friction pair | pass | skin 1.0 on part 0.8 behaves as 1.0: holds 4.74 N on the 5 N box, slides at 5.5 N |
 | Extra: only taxels touch | pass | 0 N on finger boxes and pad plates; skin indentation 0.19 mm per pad in the grasp |
+| Extra: tactile stop | pass | insertion stops 10 ms after touch-down on an upward shear swing (3.70 N, then 1.81 N); no trigger on the way down; peg left standing on the bottom |
 | Extra: optional outputs | pass | raw counts, 0.1 gf quantisation and the realism layer keep shape and dtype |
 | Extra: default taxel order | pass | driver index 0 at the cable-side-left corner, row-major |
 | Extra: no pulling force on the bench | pass | minimum normal reading 0 N over all bench presses and pushes |
@@ -171,8 +182,10 @@ Every number lives in `config.py`; pass a modified `Config` or edit the defaults
 | `arm` | `velocity_feedforward`, `integral_gain` | on, 4 /s | tracking aids for the stock joint gains |
 | `parts` | `peg_size`, `peg_mass`, `hole_size` | 20 x 20 x 60 mm, 300 g, 21 mm | parts (A6) |
 | `parts` | `peg_xy`, `fixture_xy` | (0.26, -0.07), (0.26, 0.07) m | positions relative to the arm base |
-| `demo` | `phase_durations` and the distances below it | 13 s in total | the script |
+| `demo` | `phase_durations` and the distances below it | 13.6 s in the default run | the script; the insert entry is a search limit |
 | `demo` | `grasp_top_overlap` | 3 mm | where the peg's top edge crosses the pad |
+| `demo` | `insert_speed`, `bottom_shear_rise` | 25 mm/s, 1.0 N | guarded insertion: descent speed and the upward shear swing that stops it |
+| `demo` | `insert_max_depth` | 40 mm | depth at which the descent gives up if nothing is felt |
 | `demo` | `part_pose_feedback` | on | alignment correction before insertion (see deviations) |
 | `video` | sizes, camera, `normal_scale`, `shear_scale`, `renderer` | 1600 x 720, 3 N, 0.2 N, `auto` | video layout and fixed scales |
 
@@ -224,6 +237,9 @@ The handover asked that nothing else change silently, so here is everything that
   off-centre in the hand by the end of the transport, against a 0.5 mm clearance. The one full run made without
   the correction jammed on the rim, but that was before the tracking fixes; the final configuration has not
   been tried without it. On the real robot this needs perception or a compliant search.
+- **The insertion stops on the tactile signal, not at 30 mm.** See the phase table. The peg ends on the bottom
+  of the 31 mm hole, and the demo is 13.6 s long instead of 13 s. The stop fires on the short transient at
+  touch-down; only the default 25 mm/s was run, so slower or faster descents are untested.
 - **The peg's top edge sits inside the third taxel row, not in the gap between rows.** MuJoCo box contacts are
   points, so a taxel that overlaps the peg by a sliver carries a full share; aiming for the 0.2 mm gap would need
   0.1 mm positioning. Three rows still load and the fourth stays at zero.
@@ -298,7 +314,7 @@ the video had none of them (one ray per pixel, default lighting, flat-shaded dar
 | 2 Fingers and pad | stock finger shapes off; rigid fin-ray fingers and 16-taxel pads on both carriages; opens to 80 mm and closes to 0.5 mm without contact, jitter 3 um | fingers are placeholders (Q3) | `outputs/phase2.png` |
 | 3 Readout | `(n, 16, 3)` float32 at 100 Hz; exactly 0 N for 2 s without contact | - | `outputs/phase3.png` |
 | 4 Validation | T1-T7 and the bench extras pass | softness target missed | - |
-| 5 Demo task | all 12 phases pass their checks on nominal timing; peg inserted 30.4 mm | needs true peg pose for alignment | - |
+| 5 Demo task | all 12 phases pass their checks; insertion runs to the bottom of the hole (31.0 mm) and stops on the tactile signal | needs true peg pose for alignment | - |
 | 6 Video and logs | `demo.mp4` 1600 x 720 at 30 fps, synced panel; `demo_log.npz`, `demo_meta.json`; T8-T10 pass | GL route unverified | `outputs/demo.mp4` |
 | 7 Stretch | realism layer; `n_sensors = 2` demo run inserts the peg; hex prism clips (logs only) | hydroelastic, fin-ray compliance not done | - |
 
