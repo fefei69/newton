@@ -1,0 +1,21 @@
+# Versions xela_umi_sim was developed and validated against.
+#
+# Newton itself is this checkout (newton 1.9.0.dev0, repo commit
+# f8419b295f128d2835a5d9e7bafb9f181ae74924), installed from the repo's uv.lock:
+#
+#     uv sync --extra examples
+#     uv pip install -r xela_umi_sim/requirements.txt
+#
+# The first four pins are exactly what uv.lock resolves, so the second command only
+# adds the last two packages. warp-lang is a nightly build served from NVIDIA's index.
+# Re-running `uv sync` removes packages that are not in uv.lock; run the second
+# command again afterwards.
+--extra-index-url https://pypi.nvidia.com/
+warp-lang==1.20.0.dev20261117
+mujoco-core==4.0.1
+mujoco-warp==4.0.1
+numpy==2.5.5
+pillow==13.0.0
+# not part of Newton's extras:
+imageio-ffmpeg==0.8.1   # bundled ffmpeg with libx264 for the demo video
+pytest==9.2.0           # validation tests
