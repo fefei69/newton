@@ -218,16 +218,39 @@ def _add_table(builder: newton.ModelBuilder, cfg: Config) -> None:
             )
 
 
+def _smooth_shaded(mesh: newton.Mesh, angle_deg: float) -> newton.Mesh:
+    """Copy of a display mesh with per-vertex normals: smooth across shallow edges, crisp across sharp ones.
+
+    The solver never sees these meshes (they are visual only), so this changes rendering and nothing else.
+    """
+    try:
+        import trimesh
+    except ImportError:
+        return mesh
+    welded = trimesh.Trimesh(np.asarray(mesh.vertices), np.asarray(mesh.indices).reshape(-1, 3), process=True)
+    smooth = trimesh.graph.smooth_shade(welded, angle=math.radians(angle_deg))
+    return newton.Mesh(
+        np.asarray(smooth.vertices, dtype=np.float32),
+        np.asarray(smooth.faces, dtype=np.int32).flatten(),
+        normals=np.asarray(smooth.vertex_normals, dtype=np.float32),
+    )
+
+
 def _add_arm(builder: newton.ModelBuilder, cfg: Config) -> None:
     """Import the WXAI MJCF with its base fixed on the table top and apply the gain overrides."""
     ac = cfg.arm
     base = wp.transform(cfg.base_position, wp.quat_from_axis_angle(wp.vec3(0.0, 0.0, 1.0), ac.base_yaw))
     first_shape = builder.shape_count
     builder.add_mjcf(str(ac.mjcf), xform=base, floating=False)
-    if ac.color is not None:
-        for shape in range(first_shape, builder.shape_count):
-            if builder.shape_flags[shape] & newton.ShapeFlags.VISIBLE:
-                builder.shape_color[shape] = tuple(ac.color)
+    for shape in range(first_shape, builder.shape_count):
+        visual = builder.shape_flags[shape] & newton.ShapeFlags.VISIBLE
+        collides = builder.shape_flags[shape] & newton.ShapeFlags.COLLIDE_SHAPES
+        if not visual or collides:
+            continue
+        if ac.color is not None:
+            builder.shape_color[shape] = tuple(ac.color)
+        if ac.smooth_shading_angle_deg is not None and isinstance(builder.shape_source[shape], newton.Mesh):
+            builder.shape_source[shape] = _smooth_shaded(builder.shape_source[shape], ac.smooth_shading_angle_deg)
 
     for i, name in enumerate(ac.arm_joint_names):
         dof = builder.joint_qd_start[_index(builder.joint_label, name)]

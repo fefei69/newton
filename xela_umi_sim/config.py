@@ -103,8 +103,13 @@ class ArmCfg:
 
     seed_q: tuple[float, ...] = (0.0, 1.55, 1.3, -1.3, 0.0, 0.0)
     """IK seed for a gripper-down pose above the table [rad]."""
-    color: tuple[float, float, float] | None = (0.23, 0.24, 0.27)
-    """Display colour of the arm's visual meshes (``None`` keeps the MJCF's near-black)."""
+    color: tuple[float, float, float] | None = (0.34, 0.36, 0.40)
+    """Display colour of the arm's visual meshes (``None`` keeps the MJCF's near-black, which
+    renders as a silhouette without any visible form)."""
+    smooth_shading_angle_deg: float | None = 35.0
+    """Give the arm's visual meshes per-vertex normals so curved surfaces shade smoothly; edges
+    sharper than this angle stay crisp. The STL files carry no normals, so without this every
+    triangle is shaded flat. ``None`` leaves the meshes as loaded. Display only."""
 
 
 @dataclass
@@ -383,7 +388,24 @@ class VideoCfg:
     renderer: str = "auto"
     """"auto" tries ViewerGL(headless=True) and falls back to the ray-traced SensorCamera;
     "gl" or "camera" force one route."""
-    background: tuple[int, int, int] = (203, 213, 225)
+    background: tuple[int, int, int] = (214, 222, 232)
+
+    # Settings of the ray-traced SensorCamera route (the GL viewer has its own lighting and MSAA).
+    anti_aliasing: str = "msaa"
+    """"msaa" (silhouettes anti-aliased, shading once per surface), "ssaa" (every ray shaded, best
+    and slowest) or "none" (one ray per pixel, jagged edges)."""
+    samples: int = 4
+    """Rays per pixel when anti-aliasing is on."""
+    light_direction: tuple[float, float, float] = (-0.6, 0.0, -1.0)
+    """Direction the single directional light travels in (world frame). It comes from in front of
+    the arm, so the arm's shadow falls back toward the base and not on the peg and fixture."""
+    light_color: tuple[float, float, float] = (0.95, 0.93, 0.88)
+    ambient_sky: tuple[float, float, float] = (0.50, 0.52, 0.56)
+    """Ambient light on upward-facing surfaces (the renderer's default 0.2 leaves shadowed sides nearly black)."""
+    ambient_ground: tuple[float, float, float] = (0.22, 0.21, 0.20)
+    """Ambient light on downward-facing surfaces."""
+    checker_floor: bool = True
+    """Checkerboard texture on the floor, as a depth cue behind the table."""
 
 
 @dataclass

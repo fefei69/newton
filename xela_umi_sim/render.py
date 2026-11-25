@@ -77,6 +77,7 @@ class SceneRenderer:
         self.route = None
         self._viewer = None
         self._camera = None
+        self._samples = 1
         self._cache = {}
 
         wanted = cfg.video.renderer
@@ -142,10 +143,28 @@ class SceneRenderer:
     def _init_camera(self) -> None:
         from newton.sensors import SensorCamera  # noqa: PLC0415
 
+        vc = self.cfg.video
         camera = SensorCamera(self.model)
-        camera.create_default_light(enable_shadows=True)
-        camera.default_render_config.enable_shadows = True
-        r, g, b = self.cfg.video.background
+        direction = np.asarray(vc.light_direction, dtype=np.float64)
+        direction /= np.linalg.norm(direction)
+        camera.create_default_light(enable_shadows=True, direction=wp.vec3f(*direction), color=vc.light_color)
+        camera.set_ambient_light(vc.ambient_sky, vc.ambient_ground)
+        config = camera.default_render_config
+        config.enable_shadows = True
+        modes = {
+            "none": SensorCamera.AntiAliasing.NONE,
+            "msaa": SensorCamera.AntiAliasing.MSAA,
+            "ssaa": SensorCamera.AntiAliasing.SSAA,
+        }
+        if vc.anti_aliasing not in modes:
+            raise ValueError(f"unknown anti_aliasing {vc.anti_aliasing!r}")
+        config.anti_aliasing = modes[vc.anti_aliasing]
+        self._samples = 1 if vc.anti_aliasing == "none" else max(1, int(vc.samples))
+        floor = [i for i, label in enumerate(self.model.shape_label) if label == "floor"]
+        if vc.checker_floor and floor:
+            config.enable_textures = True
+            camera.assign_checkerboard_material(shape_indices=floor)
+        r, g, b = vc.background
         camera.default_clear_data = SensorCamera.ClearData(clear_color=0xFF000000 | (b << 16) | (g << 8) | r)
         self._camera = camera
 
@@ -155,7 +174,11 @@ class SceneRenderer:
         key = (width, height, round(fov_deg, 6))
         if key not in self._cache:
             rays = SensorCamera.compute_camera_rays_pinhole(
-                width, height, camera_fov=math.radians(fov_deg), device=self.model.device
+                width,
+                height,
+                camera_fov=math.radians(fov_deg),
+                sample_count=self._samples,
+                device=self.model.device,
             )
             self._cache[key] = (rays, self._camera.allocate_image_color(1, width, height))
         rays, image = self._cache[key]
