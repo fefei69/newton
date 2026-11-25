@@ -1,0 +1,446 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Every tunable number of the WXAI + UMI gripper + XELA uSPa44 simulation.
+
+Nothing else in the package hard-codes a physical dimension, gain, time or
+scale: change a default here (or pass a modified :class:`Config`) instead of
+editing code. Units are SI (m, kg, s, N, rad) unless a field name says otherwise.
+
+The assumption tags (A1..A7) and open questions (Q1..Q5) refer to the handover
+document; the README lists which defaults were relied on.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+PKG_DIR = Path(__file__).resolve().parent
+OUTPUT_DIR = PKG_DIR / "outputs"
+
+GF_TO_N = 9.80665e-3
+"""One gram-force in newtons."""
+
+# --------------------------------------------------------------------------------------
+# Taxel order (Q2)
+# --------------------------------------------------------------------------------------
+# The simulated pad is a 4 x 4 grid of cells ``(row, col)``:
+#   row = index along sensor +y (row 0 is the tip-side row, row 3 the cable-side row)
+#   col = index along sensor +x (col 0 is at -x)
+# flattened as ``k = row * 4 + col``.  ``TAXEL_ORDER[k]`` is the index of that cell in
+# the real driver's ``forces`` list, so ``out[TAXEL_ORDER[k]] = sim[k]``.
+#
+# Default (Q2, unconfirmed): the driver counts row-major from the cable-side-left corner
+# as seen from the object side with the cable up, i.e. taxel 0 sits at (x min, y max),
+# the index runs along +x first and then away from the cable.
+TAXEL_ORDER: tuple[int, ...] = tuple((3 - row) * 4 + col for row in range(4) for col in range(4))
+
+
+@dataclass
+class TableCfg:
+    """Static table (A5)."""
+
+    top_size_x: float = 0.8
+    """Short side of the top [m]."""
+    top_size_y: float = 1.2
+    """Long side of the top [m]."""
+    height: float = 0.75
+    """Height of the top surface above the floor [m]."""
+    top_thickness: float = 0.04
+    leg_size: float = 0.05
+    leg_inset: float = 0.06
+    mu: float = 0.6
+    color: tuple[float, float, float] = (0.74, 0.62, 0.46)
+    leg_color: tuple[float, float, float] = (0.35, 0.35, 0.38)
+    floor_color: tuple[float, float, float] = (0.62, 0.64, 0.67)
+
+
+@dataclass
+class ArmCfg:
+    """Trossen WidowX AI arm and its stock parallel-jaw gripper drive (A2, A5)."""
+
+    mjcf: Path = PKG_DIR / "assets" / "trossen_wxai" / "wxai" / "wxai_base.xml"
+    base_inset_from_long_edge: float = 0.15
+    """Distance of the base axis from the long table edge [m] (A5)."""
+    base_yaw: float = 0.0
+    """Yaw of the base about world z [rad]; 0 faces +x, across the table."""
+
+    arm_joint_names: tuple[str, ...] = ("joint_0", "joint_1", "joint_2", "joint_3", "joint_4", "joint_5")
+    left_carriage_joint: str = "left_carriage_joint"
+    right_carriage_joint: str = "right_carriage_joint"
+    ee_body: str = "link_6"
+    left_carriage_body: str = "carriage_left"
+    right_carriage_body: str = "carriage_right"
+
+    # Joint position-target gains [N*m/rad, N*m*s/rad]. ``None`` keeps the values of the
+    # MJCF position actuators (kp 200/200/200/100/50/50, kv 10/10/10/5/5/5).
+    arm_kp: tuple[float, ...] | None = None
+    arm_kd: tuple[float, ...] | None = None
+    integral_gain: float = 4.0
+    """Outer-loop integral gain on the joint tracking error [1/s]; removes the static
+    sag that the 300 g peg causes with the stock PD gains. 0 disables it."""
+    velocity_feedforward: bool = True
+    """Shift each position target by ``(kd / kp + feedforward_lead) * desired velocity``. The
+    MJCF position actuators damp the absolute joint velocity, which alone makes the arm lag
+    a moving target by ``kd / kp`` seconds (50-100 ms); the shift turns that into damping of
+    the velocity error."""
+    feedforward_lead: float = 0.01
+    """Extra lead [s] that compensates the one-control-period delay of the target interpolation."""
+    integral_limit: float = 0.05
+    """Clamp on the integral correction per joint [rad]."""
+    integral_max_speed: float = 0.02
+    """The integrator runs only while the commanded joint speed is below this [rad/s], or while
+    the arm carries the part through free space. Integrating the tracking lag of an unloaded
+    move leaves a bias that would drag the gripper after it has closed on the part."""
+
+    # Gripper drive. The MJCF has one position actuator on the left carriage and a joint
+    # equality that makes the right carriage follow. The stock kp (1000 N/m) cannot reach
+    # a 10 N pad force on a 20 mm part inside the 0..44 mm control range, so it is raised.
+    gripper_kp: float = 4000.0
+    gripper_kd: float = 120.0
+    carriage_coupling_solref: tuple[float, float] = (0.004, 1.0)
+    """solref of the carriage equality (stiffer than MuJoCo's default 0.02 s so that the
+    driven and the following finger stay within ~0.1 mm under grip load)."""
+
+    seed_q: tuple[float, ...] = (0.0, 1.55, 1.3, -1.3, 0.0, 0.0)
+    """IK seed for a gripper-down pose above the table [rad]."""
+    color: tuple[float, float, float] | None = (0.23, 0.24, 0.27)
+    """Display colour of the arm's visual meshes (``None`` keeps the MJCF's near-black)."""
+
+
+@dataclass
+class FingerCfg:
+    """Procedural UMI-style fin-ray finger, rigid in v1 (A2, Q3). Placeholder outline."""
+
+    length: float = 0.075
+    width: float = 0.024
+    root_x: float = 0.005
+    """Start of the finger along the carriage +x axis [m]."""
+    base_depth: float = 0.030
+    """Depth (thickness toward the outside) of the finger at its root [m]."""
+    tip_depth: float = 0.006
+    """Depth of the finger at its tip [m]."""
+    beam_thickness: float = 0.003
+    rib_thickness: float = 0.002
+    rib_fractions: tuple[float, ...] = (0.30, 0.52, 0.74)
+    """Positions of the cross ribs along the finger, as fractions of its length."""
+    base_block_length: float = 0.008
+    density: float = 1200.0
+    """Printed-polymer density [kg/m^3]; gives each finger about 25 g."""
+    mu: float = 0.6
+    min_opening: float = 0.0005
+    """Distance between the two skin surfaces when the carriages are at 0 [m]; keeps the
+    pads from touching each other when the gripper closes on nothing."""
+    color: tuple[float, float, float] = (0.92, 0.55, 0.12)
+    remove_stock_fingers: bool = True
+
+
+@dataclass
+class PadCfg:
+    """XELA uSPa44 pad geometry (Tactile pad modeling section)."""
+
+    plate_size_x: float = 0.0226
+    """Plate size along sensor x (across the finger) [m]."""
+    plate_size_y: float = 0.0246
+    """Plate size along sensor y (along the finger, toward the cable) [m]."""
+    plate_thickness: float = 0.003
+    taxel_face: float = 0.0045
+    taxel_thickness: float = 0.001
+    taxel_pitch: float = 0.0047
+    """Centre-to-centre taxel spacing [m] (uSkin flat; confirm for the uSPa44)."""
+    centre_from_tip: float = 0.012
+    """Distance of the pad centre from the fingertip [m] (Q3)."""
+    density: float = 1100.0
+    plate_color: tuple[float, float, float] = (0.12, 0.12, 0.14)
+    taxel_color: tuple[float, float, float] = (0.80, 0.82, 0.86)
+    passive_taxel_color: tuple[float, float, float] = (0.45, 0.46, 0.50)
+
+    @property
+    def taxel_centres(self) -> tuple[float, ...]:
+        """Taxel centre coordinates along one pad axis [m]: -7.05, -2.35, +2.35, +7.05 mm."""
+        return tuple((i - 1.5) * self.taxel_pitch for i in range(4))
+
+    @property
+    def skin_height(self) -> float:
+        """Height of the skin surface (taxel tops) above the finger's inner face [m]."""
+        return self.plate_thickness + self.taxel_thickness
+
+
+@dataclass
+class SensorCfg:
+    """Output contract of the simulated sensor (Sensor output contract section)."""
+
+    n_sensors: int = 1
+    """1 (matches the lab hardware, A1/Q5) or 2 (second pad mirrored on the other finger)."""
+    sensing_finger: str = "left"
+    """Finger that carries sensor 0. With ``n_sensors == 2`` the other finger carries sensor 1."""
+    tactile_hz: float = 100.0
+    max_tactile_hz: float = 500.0
+    sign_x: float = 1.0
+    """+1 or -1; flips reported x shear (Q2, confirm with the poke test)."""
+    sign_y: float = 1.0
+    """+1 or -1; flips reported y shear (Q2, confirm with the poke test)."""
+    fz_max: float = 1500.0 * GF_TO_N
+    """Per-taxel normal saturation [N] (1,500 gf, about 14.7 N)."""
+    negative_z_tolerance: float = 1.0e-3
+    """A normal reading below ``-tolerance`` [N] is logged as a bug."""
+    quantise: bool = False
+    """Round the forces to the sensor resolution (off by default)."""
+    resolution: float = 0.1 * GF_TO_N
+    """Force resolution [N] (0.1 gf)."""
+    emit_raw: bool = False
+    """Also produce ``tactile_raw`` integer counts = baseline + gain * force (off by default, Q1)."""
+    raw_calib: Path = PKG_DIR / "calib" / "xela_raw_calib.json"
+    realism: bool = False
+    """Apply the optional realism layer of ``sensor_model.py`` (off by default)."""
+    crosstalk: float = 0.08
+    """Fraction of a taxel's reading that leaks into each 4-neighbour (realism layer)."""
+    noise_std: float = 0.004
+    """Gaussian noise per reading [N] (realism layer)."""
+    gain_std: float = 0.03
+    """Standard deviation of the per-taxel gain error (realism layer)."""
+    offset_std: float = 0.003
+    """Standard deviation of the per-taxel offset [N] (realism layer)."""
+
+
+@dataclass
+class ContactCfg:
+    """MuJoCo-path contact and solver parameters (A7)."""
+
+    dt: float = 1.0e-3
+    """Physics timestep [s]."""
+    solver: str = "newton"
+    integrator: str = "implicitfast"
+    cone: str = "elliptic"
+    impratio: float = 10.0
+    iterations: int = 100
+    ls_iterations: int = 50
+    nconmax: int = 600
+    njmax: int = 2400
+    contact_gap: float = 1.0e-3
+    """Extra contact detection distance per shape [m]. Newton's default (0.1 m) would make
+    every nearby pair a contact candidate; contacts only carry force once they touch."""
+
+    # Raw MuJoCo solref (timeconst [s], dampratio) and solimp per material.
+    # MuJoCo mixes the two geoms of a pair with equal weight, so a skin-on-part contact
+    # uses the mean of the skin and part values below.
+    skin_solref: tuple[float, float] = (0.01, 2.6)
+    skin_solimp: tuple[float, float, float, float, float] = (0.5, 0.95, 0.001, 0.5, 2.0)
+    part_solref: tuple[float, float] = (0.01, 1.0)
+    part_solimp: tuple[float, float, float, float, float] = (0.9, 0.95, 0.001, 0.5, 2.0)
+    rigid_solref: tuple[float, float] = (0.01, 1.0)
+    rigid_solimp: tuple[float, float, float, float, float] = (0.9, 0.95, 0.001, 0.5, 2.0)
+
+    mu_skin: float = 1.0
+    """Friction of the taxels and of the passive pad."""
+    mu_part: float = 0.8
+    """Friction of the peg, hex prism and fixture."""
+    mu_torsional: float = 0.005
+    mu_rolling: float = 0.0001
+    condim: int = 3
+
+    use_mujoco_contacts: bool = True
+    """True: MuJoCo collision detection (Phases 1-6). False: Newton's pipeline (Phase 7)."""
+
+
+@dataclass
+class PartsCfg:
+    """Assembly parts built from primitives (A6)."""
+
+    peg_size: tuple[float, float, float] = (0.020, 0.020, 0.060)
+    peg_mass: float = 0.300
+    peg_xy: tuple[float, float] = (0.26, -0.07)
+    """Peg position relative to the arm base axis [m]."""
+    peg_color: tuple[float, float, float] = (0.85, 0.25, 0.20)
+
+    hole_size: float = 0.021
+    fixture_outer: float = 0.060
+    fixture_height: float = 0.031
+    fixture_xy: tuple[float, float] = (0.26, 0.07)
+    """Fixture (hole centre) position relative to the arm base axis [m]."""
+    fixture_color: tuple[float, float, float] = (0.25, 0.45, 0.75)
+
+    hex_across_flats: float = 0.024
+    hex_height: float = 0.040
+    hex_mass: float = 0.120
+    hex_color: tuple[float, float, float] = (0.30, 0.70, 0.35)
+
+
+@dataclass
+class GripperCfg:
+    """Gripper command and grip-force regulation (Q4)."""
+
+    opening_min: float = 0.0
+    opening_max: float = 0.080
+    """Commanded opening range between the two skin surfaces [m]."""
+    open_width: float = 0.050
+    """Opening used for approach and release [m]."""
+    grip_force: float = 10.0
+    """Target normal force on the sensing pad [N]."""
+    close_ramp_time: float = 0.5
+    """Time for the close command to ramp from ``open_width`` to ``close_command`` [s]."""
+    close_command: float = 0.0
+    """Opening the close ramp would reach if nothing stopped it [m]."""
+    force_servo_gain: float = 0.005
+    """Integral gain of the grip-force trim while closing/settling [m/(N*s)]."""
+    force_tolerance: float = 0.5
+    """Grip counts as established when the pad force is within this of the target [N]."""
+
+
+@dataclass
+class DemoCfg:
+    """Scripted peg pick-and-insert (Demo task and video spec). Phase order is fixed."""
+
+    phase_names: tuple[str, ...] = (
+        "home",
+        "pre-grasp",
+        "descend",
+        "close",
+        "settle",
+        "lift",
+        "static hold",
+        "transport",
+        "edge contact",
+        "insert",
+        "release",
+        "retreat",
+    )
+    phase_durations: tuple[float, ...] = (1.0, 1.5, 1.0, 0.5, 0.5, 1.0, 1.5, 2.0, 1.0, 1.5, 0.5, 1.0)
+    phase_timeout_extra: float = 1.0
+    """A phase may overrun its nominal duration by this long while waiting for its success check [s]."""
+
+    home_tcp_offset: tuple[float, float, float] = (0.26, 0.0, 0.14)
+    """Home position of the tool centre point relative to the arm base [m]. With the gripper
+    pointing straight down the WXAI reaches at most about 0.17 m above its base plane (the
+    wrist pitch joint sits at its -90 deg limit there), so every waypoint stays below that."""
+    pregrasp_height: float = 0.080
+    """Height of the pre-grasp pose above the grasp pose [m]."""
+    grasp_top_overlap: float = 0.003
+    """Height of the peg's top edge above the pad centre at the grasp [m]. With 3 mm the
+    edge lies inside the third taxel row, so three rows touch the peg and the cable-side row stays clear."""
+    lift_height: float = 0.100
+    hover_above_rim: float = 0.020
+    """Clearance between the peg's bottom and the fixture top at the end of the transport [m]."""
+    edge_offset: float = 0.0015
+    """Side offset during the edge-contact phase [m], along the gripper closing axis."""
+    edge_press: float = 0.0015
+    """How far below the rim the edge-contact descent is commanded [m]."""
+    edge_clear: float = 0.001
+    """Height the peg is raised above the rim while the offset is removed [m]."""
+    insert_depth: float = 0.030
+    retreat_height: float = 0.080
+    retreat_back: float = 0.030
+    """Distance the gripper moves back toward the arm during the retreat [m]."""
+
+    part_pose_feedback: bool = True
+    """Before the insertion, shift the tool targets by the measured offset between the tool
+    centre point and the part centre. The simulation's ground-truth part pose stands in for
+    perception here; joint friction leaves the stock-gain arm a few tenths of a millimetre off
+    target, which matters against a 0.5 mm clearance."""
+    alignment_blend_fraction: float = 0.5
+    """Fraction of the edge-contact descent over which that shift is blended in (the part reaches
+    the rim at about 0.8 of the descent)."""
+    control_hz: float = 100.0
+    ik_iterations: int = 12
+    position_tolerance: float = 0.0015
+    """Tool position error accepted by the phase success checks [m]."""
+    lift_success_height: float = 0.050
+    """The peg must be at least this far above its start height after the lift [m]."""
+    inserted_tolerance: float = 0.004
+    """Accepted error of the peg's final height / lateral position in the hole [m]."""
+    seed: int = 0
+
+
+@dataclass
+class VideoCfg:
+    """Video layout (Demo task and video spec)."""
+
+    fps: int = 30
+    sim_width: int = 960
+    sim_height: int = 720
+    panel_width: int = 640
+    map_height: int = 400
+    plot_height: int = 320
+    camera_pos_offset: tuple[float, float, float] = (0.73, -0.50, 0.39)
+    """Camera position relative to the arm base [m]: about 45 deg from the side."""
+    camera_target_offset: tuple[float, float, float] = (0.23, 0.01, 0.10)
+    camera_fov_deg: float = 34.0
+    inset: bool = True
+    """Draw a close-up inset of the fingertips in the corner of the sim view."""
+    inset_size: int = 300
+    inset_fov_deg: float = 22.0
+    inset_eye_offset: tuple[float, float, float] = (0.22, 0.0, 0.03)
+    """Position of the close-up camera relative to the tool centre point [m]; it looks at the
+    tool centre point from the far side of the gripper, so both fingertips and the part are visible."""
+    normal_scale: float = 3.0
+    """Colour scale of the taxel map [N per taxel] (fixed, never auto-scaled)."""
+    shear_scale: float = 0.2
+    """Shear [N] that makes an arrow one cell long (fixed)."""
+    plot_normal_max: float = 16.0
+    """Top of the total-normal axis of the time series [N]."""
+    plot_shear_max: float = 4.0
+    """Top of the total-shear axis of the time series [N]."""
+    crf: int = 20
+    renderer: str = "auto"
+    """"auto" tries ViewerGL(headless=True) and falls back to the ray-traced SensorCamera;
+    "gl" or "camera" force one route."""
+    background: tuple[int, int, int] = (203, 213, 225)
+
+
+@dataclass
+class Config:
+    """Top-level configuration; every sub-config has working defaults."""
+
+    table: TableCfg = field(default_factory=TableCfg)
+    arm: ArmCfg = field(default_factory=ArmCfg)
+    finger: FingerCfg = field(default_factory=FingerCfg)
+    pad: PadCfg = field(default_factory=PadCfg)
+    sensor: SensorCfg = field(default_factory=SensorCfg)
+    contact: ContactCfg = field(default_factory=ContactCfg)
+    parts: PartsCfg = field(default_factory=PartsCfg)
+    gripper: GripperCfg = field(default_factory=GripperCfg)
+    demo: DemoCfg = field(default_factory=DemoCfg)
+    video: VideoCfg = field(default_factory=VideoCfg)
+    taxel_order: tuple[int, ...] = TAXEL_ORDER
+    device: str | None = None
+    """Warp device; ``None`` uses CUDA when available and the CPU otherwise."""
+
+    def validate(self) -> None:
+        """Check the settings that the output contract depends on."""
+        if self.sensor.n_sensors not in (1, 2):
+            raise ValueError(f"n_sensors must be 1 or 2, got {self.sensor.n_sensors}")
+        if self.sensor.sensing_finger not in ("left", "right"):
+            raise ValueError(f"sensing_finger must be 'left' or 'right', got {self.sensor.sensing_finger!r}")
+        if sorted(self.taxel_order) != list(range(16)):
+            raise ValueError("taxel_order must be a permutation of 0..15")
+        if not 0.0 < self.sensor.tactile_hz <= self.sensor.max_tactile_hz:
+            raise ValueError(f"tactile_hz must be in (0, {self.sensor.max_tactile_hz}] Hz")
+        if abs(self.sensor.sign_x) != 1.0 or abs(self.sensor.sign_y) != 1.0:
+            raise ValueError("sign_x and sign_y must be +1 or -1")
+        steps = 1.0 / (self.sensor.tactile_hz * self.contact.dt)
+        if abs(steps - round(steps)) > 1.0e-6:
+            raise ValueError("1 / tactile_hz must be a whole number of physics steps (fixed sim-time grid)")
+        steps = 1.0 / (self.demo.control_hz * self.contact.dt)
+        if abs(steps - round(steps)) > 1.0e-6:
+            raise ValueError("1 / control_hz must be a whole number of physics steps")
+        if len(self.demo.phase_names) != len(self.demo.phase_durations):
+            raise ValueError("phase_names and phase_durations must have the same length")
+
+    @property
+    def tactile_every(self) -> int:
+        """Physics steps between two tactile samples."""
+        return round(1.0 / (self.sensor.tactile_hz * self.contact.dt))
+
+    @property
+    def control_every(self) -> int:
+        """Physics steps between two controller updates."""
+        return round(1.0 / (self.demo.control_hz * self.contact.dt))
+
+    @property
+    def base_position(self) -> tuple[float, float, float]:
+        """World position of the arm base (on the table top)."""
+        return (-0.5 * self.table.top_size_x + self.arm.base_inset_from_long_edge, 0.0, self.table.height)
+
+
+def default_config() -> Config:
+    """Return a fresh configuration with all defaults."""
+    return Config()
