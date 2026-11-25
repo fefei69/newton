@@ -104,6 +104,41 @@ def test_only_taxels_touch_the_part(hold_episode):
     assert indentation.min() > 0.0
 
 
+def test_insert_stops_on_tactile_bottom_contact(demo_runs):
+    """The insertion has no target depth: it ends when the pad's shear swings upward at the bottom of the hole."""
+    episodes, _ = demo_runs
+    episode = episodes[0]
+    cfg, a, dc = episode.cfg, episode.arrays, episode.cfg.demo
+    stop = episode.meta["insert_stop"]
+    assert stop is not None, "the tactile stop never fired"
+    assert stop["shear_rise"] >= dc.bottom_shear_rise
+    assert stop["commanded_depth"] < dc.insert_max_depth, "stopped by the search limit, not by touch"
+
+    # ground truth: the stop comes right after the peg reaches the bottom of the hole (the table top)
+    t = a["t_control"]
+    insert = a["phase_id_control"] == phase_index(cfg, "insert")
+    bottom = a["peg_pose"][:, 2] - 0.5 * cfg.parts.peg_size[2] - cfg.table.height
+    assert bottom[insert].min() < 0.3e-3, "the peg never reached the bottom"
+    touch_down = t[insert][np.argmax(bottom[insert] < 0.3e-3)]
+    delay = stop["time"] - touch_down
+    assert -0.02 <= delay <= 0.1, f"tactile stop at {stop['time']:.2f} s, touch-down at {touch_down:.2f} s"
+
+    # no false trigger on the way down: the shear stays near its free-hanging value until touch-down
+    r_ws = sensor_rotations(episode)
+    descending = insert & (t >= t[insert][0] + dc.insert_clear_time) & (t < touch_down - 0.03)
+    assert descending.sum() > 50
+    samples = np.clip(np.searchsorted(a["t"], t[descending]), 0, len(a["t"]) - 1)
+    total = a["tactile_forces"][samples, 0].astype(np.float64).sum(axis=1)
+    g_s = -r_ws[descending][:, 2, :]
+    shear = total[:, 0] * cfg.sensor.sign_x * g_s[:, 0] + total[:, 1] * cfg.sensor.sign_y * g_s[:, 1]
+    assert np.abs(stop["baseline_shear"] - shear).max() < 0.5 * dc.bottom_shear_rise
+
+    # after the stop the commanded tool target no longer moves, and the peg is left standing on the bottom
+    held = insert & (t > stop["time"] + 0.015)
+    assert held.any() and np.ptp(a["tcp_target"][held, 2]) < 1.0e-9
+    assert abs(bottom[-1]) < 0.3e-3
+
+
 def test_t8_no_pull(demo_runs):
     """T8: over the whole demo the normal force never goes below -1e-3 N (before clipping)."""
     episodes, _ = demo_runs

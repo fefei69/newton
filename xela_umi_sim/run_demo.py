@@ -222,6 +222,7 @@ def run_episode(
         "phase_names": list(cfg.demo.phase_names),
         "phase_results": [_jsonable(r) for r in ctrl.results],
         "success": success,
+        "insert_stop": _jsonable(ctrl.insert_stop),
         "saturated_readings": readout.saturated_count,
         "negative_z_readings": readout.negative_z_count,
         "min_normal_before_clip": readout.min_z,

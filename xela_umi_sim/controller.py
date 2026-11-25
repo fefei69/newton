@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections import deque
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -22,7 +23,7 @@ import newton.ik as ik
 from .config import Config
 from .scene import Scene, build_ik_model
 from .sim import Sim
-from .xela_pad import quat_to_matrix
+from .xela_pad import quat_to_matrix, sensor_pose_world
 
 logger = logging.getLogger("xela_umi_sim")
 
@@ -157,6 +158,15 @@ class DemoController:
         self.integral = np.zeros(len(scene.arm_q))
         self.xy_correction = np.zeros(3)
         """Lateral shift of the tool targets that puts the measured part centre over the hole."""
+        self.sensor_pad = next(p for p in scene.pads if p.sensing)
+        self.shear_history: deque[float] = deque(maxlen=self.dc.bottom_baseline_samples)
+        self.insert_baseline: float | None = None
+        """Shear along gravity on the sensing pad while the part hangs free above the hole [N]."""
+        self.insert_stop: dict | None = None
+        """Set when the tactile stop of the insertion fires: time, commanded depth and shear values."""
+        self._bottom_count = 0
+        self.insert_base = np.zeros(3)
+        """Last commanded tool target of the insertion, before the alignment shift [m]."""
         self.q_ik = self.ik.solve(self.phases[0].segments[0].start, iterations=200)
         kp = scene.model.joint_target_ke.numpy()[scene.arm_qd]
         kd = scene.model.joint_target_kd.numpy()[scene.arm_qd]
@@ -183,12 +193,11 @@ class DemoController:
         hover = np.array([hole[0], hole[1], hole[2] + dc.hover_above_rim + hold_drop]) + offset
         edge = np.array([hole[0], hole[1], hole[2] - dc.edge_press + hold_drop]) + offset
         clear = np.array([hole[0], hole[1], hole[2] + dc.edge_clear + hold_drop])
-        inserted = np.array([hole[0], hole[1], hole[2] - dc.insert_depth + hold_drop])
-        retreat = inserted + np.array([-dc.retreat_back, 0.0, dc.retreat_height])
         self.waypoints = {
             "home": home, "pregrasp": pregrasp, "grasp": grasp, "lift": lift, "hover": hover,
-            "edge": edge, "clear": clear, "inserted": inserted, "retreat": retreat,
+            "edge": edge, "clear": clear,
         }  # fmt: skip
+        self.insert_base = clear.copy()
 
         def move(a, b):
             return [Segment(0.0, 1.0, a, b)]
@@ -203,9 +212,10 @@ class DemoController:
             "static hold": (move(lift, lift), "hold"),
             "transport": (move(lift, hover), "hold"),
             "edge contact": (move(hover, edge), "hold"),
-            "insert": ([Segment(0.0, 0.35, edge, clear), Segment(0.35, 1.0, clear, inserted)], "hold"),
-            "release": (move(inserted, inserted), "open"),
-            "retreat": (move(inserted, retreat), "open"),
+            # insert, release and retreat are driven by the tactile stop; see _guarded_insert_target
+            "insert": (move(edge, clear), "hold"),
+            "release": (move(clear, clear), "open"),
+            "retreat": (move(clear, clear), "open"),
         }
         in_contact = ("close", "settle", "edge contact", "insert")
         phases = []
@@ -248,6 +258,18 @@ class DemoController:
     def pad_force(self) -> float:
         """Total normal force on sensor 0 in the latest tactile sample [N]."""
         return float(self.sim.tactile[0, :, 2].sum())
+
+    def shear_along_gravity(self) -> float:
+        """Shear on the sensing pad along gravity in the latest tactile sample [N].
+
+        Positive while the held part hangs from the pad; it falls, and turns negative, when
+        something pushes the part up.
+        """
+        _, r_ws = sensor_pose_world(self.sensor_pad, self.sim.body_q())
+        gravity_s = -r_ws[2, :]  # world -z expressed in the sensor frame
+        total = self.sim.tactile[0].astype(np.float64).sum(axis=0)
+        sc = self.cfg.sensor
+        return float(total[0] * sc.sign_x * gravity_s[0] + total[1] * sc.sign_y * gravity_s[1])
 
     def part_pose(self) -> np.ndarray:
         """Pose of the grasped part: position + ``(x, y, z, w)`` quaternion."""
@@ -294,7 +316,13 @@ class DemoController:
             return held and above > -0.001, f"part bottom {above * 1e3:.2f} mm above the rim"
         if name == "insert":
             depth = self.scene.hole_centre[2] - self.part_bottom()
-            return self.inserted(), f"insertion depth {depth * 1e3:.1f} mm"
+            if self.insert_stop is None:
+                return False, f"no tactile stop; insertion depth {depth * 1e3:.1f} mm"
+            stop = self.insert_stop
+            return self.inserted(), (
+                f"tactile stop at t = {stop['time']:.2f} s (shear swung up {stop['shear_rise']:.2f} N), "
+                f"insertion depth {depth * 1e3:.1f} mm"
+            )
         if name == "release":
             return width > gc.open_width - 0.003, f"opening {width * 1e3:.1f} mm"
         if name == "retreat":
@@ -303,6 +331,43 @@ class DemoController:
                 f"tcp error {err * 1e3:.2f} mm, inserted {self.inserted()}",
             )
         return True, ""
+
+    # ------------------------------------------------------------------ guarded insertion
+    def _guarded_insert_target(self, phase: Phase, elapsed: float) -> np.ndarray:
+        """Tool target of the insert phase: clear the rim, then descend until the pad feels the bottom.
+
+        The descent has no target depth. It runs at ``insert_speed`` until the sensing pad's shear
+        has swung upward by ``bottom_shear_rise`` from its free-hanging value, which is what the
+        part landing on the bottom of the hole does, and holds the commanded position from then on.
+        """
+        dc = self.dc
+        edge, clear = self.waypoints["edge"], self.waypoints["clear"]
+        shear = self.shear_along_gravity()
+        if elapsed < dc.insert_clear_time:
+            self.shear_history.append(shear)
+            self.insert_base = edge + min_jerk(elapsed / dc.insert_clear_time) * (clear - edge)
+            return self.insert_base
+        if self.insert_stop is not None:
+            return self.insert_base  # stopped: hold
+        if self.insert_baseline is None:
+            self.insert_baseline = float(np.mean(self.shear_history)) if self.shear_history else shear
+
+        depth = dc.insert_speed * (elapsed - dc.insert_clear_time)  # travel below the clear height
+        limit = dc.insert_max_depth + dc.edge_clear
+        self.insert_base = clear - np.array([0.0, 0.0, min(depth, limit)])
+        rise = self.insert_baseline - shear
+        self._bottom_count = self._bottom_count + 1 if rise >= dc.bottom_shear_rise else 0
+        if self._bottom_count >= dc.bottom_debounce_samples:
+            self.insert_stop = {
+                "time": self.sim.time,
+                "commanded_depth": float(min(depth, limit) - dc.edge_clear),
+                "baseline_shear": self.insert_baseline,
+                "shear": shear,
+                "shear_rise": rise,
+                "threshold": dc.bottom_shear_rise,
+            }
+            phase.duration = elapsed + dc.bottom_settle_time  # end the phase after a short dwell
+        return self.insert_base
 
     # ------------------------------------------------------------------ update
     def update(self) -> tuple[np.ndarray, float]:
@@ -344,8 +409,13 @@ class DemoController:
         if phase.name == "edge contact":
             # blend the alignment in early in the descent, so nothing moves sideways once the part touches the rim
             target = target + min_jerk(tau / self.dc.alignment_blend_fraction) * self.xy_correction
-        elif phase.name in ("insert", "release", "retreat"):
-            target = target + self.xy_correction
+        elif phase.name == "insert":
+            target = self._guarded_insert_target(phase, elapsed) + self.xy_correction
+        elif phase.name == "release":
+            target = self.insert_base + self.xy_correction  # stay where the insertion stopped
+        elif phase.name == "retreat":
+            lift_off = np.array([-self.dc.retreat_back, 0.0, self.dc.retreat_height])
+            target = self.insert_base + min_jerk(tau) * lift_off + self.xy_correction
         self.tcp_target = target
         q_previous = self.q_ik
         self.q_ik = self.ik.solve(target, iterations=self.dc.ik_iterations)

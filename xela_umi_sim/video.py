@@ -60,7 +60,9 @@ def render_video(episode, path: Path, scale: float = 1.0, max_frames: int | None
     if "frame_body_q" not in a:
         raise ValueError("the episode was recorded without frames")
     sim_w, sim_h = _even(vc.sim_width * scale), _even(vc.sim_height * scale)
-    panel = TactilePanel(cfg, a["t"], a["tactile_forces"], a["phase_id"], scale=sim_h / vc.sim_height)
+    stop = episode.meta.get("insert_stop")
+    events = [(float(stop["time"]), "tactile stop")] if stop else []
+    panel = TactilePanel(cfg, a["t"], a["tactile_forces"], a["phase_id"], scale=sim_h / vc.sim_height, events=events)
     if panel.map_height + panel.plot_height != sim_h:
         raise ValueError("map_height + plot_height must equal sim_height")
     width, height = sim_w + panel.width, sim_h

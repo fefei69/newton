@@ -309,7 +309,9 @@ class DemoCfg:
         "release",
         "retreat",
     )
-    phase_durations: tuple[float, ...] = (1.0, 1.5, 1.0, 0.5, 0.5, 1.0, 1.5, 2.0, 1.0, 1.5, 0.5, 1.0)
+    phase_durations: tuple[float, ...] = (1.0, 1.5, 1.0, 0.5, 0.5, 1.0, 1.5, 2.0, 1.0, 2.5, 0.5, 1.0)
+    """Nominal duration of each phase [s]. The insert entry is a search limit: that phase ends as
+    soon as the tactile stop has fired and ``bottom_settle_time`` has passed."""
     phase_timeout_extra: float = 1.0
     """A phase may overrun its nominal duration by this long while waiting for its success check [s]."""
 
@@ -332,6 +334,26 @@ class DemoCfg:
     edge_clear: float = 0.001
     """Height the peg is raised above the rim while the offset is removed [m]."""
     insert_depth: float = 0.030
+    """Minimum depth of the part's bottom below the rim for it to count as inserted [m]. The
+    descent itself has no target depth; it ends on the tactile stop below."""
+    insert_clear_time: float = 0.5
+    """Time to lift the part off the rim and remove the side offset before the descent [s]."""
+    insert_speed: float = 0.025
+    """Speed of the guarded descent into the hole [m/s]."""
+    insert_max_depth: float = 0.040
+    """Commanded depth below the rim at which the guarded descent gives up [m]. The fingertips
+    are still 5 mm above the fixture there."""
+    bottom_shear_rise: float = 1.0
+    """Tactile stop: the descent ends when the sensing pad's shear has swung upward by this much
+    [N] from its value while the part hung free at the start of the descent. A part that lands on
+    the bottom of the hole stops loading the fingers with its weight (1.47 N per pad for the peg)
+    and then pushes them up; friction against the hole's walls alone stays well below this."""
+    bottom_debounce_samples: int = 2
+    """Consecutive tactile samples that must exceed the threshold before the stop fires."""
+    bottom_baseline_samples: int = 5
+    """Tactile samples averaged for the free-hanging shear baseline."""
+    bottom_settle_time: float = 0.3
+    """Dwell after the tactile stop before the gripper opens [s]."""
     retreat_height: float = 0.080
     retreat_back: float = 0.030
     """Distance the gripper moves back toward the arm during the retreat [m]."""
@@ -446,6 +468,10 @@ class Config:
             raise ValueError("1 / control_hz must be a whole number of physics steps")
         if len(self.demo.phase_names) != len(self.demo.phase_durations):
             raise ValueError("phase_names and phase_durations must have the same length")
+        dc = self.demo
+        search = dc.insert_clear_time + (dc.insert_max_depth + dc.edge_clear) / dc.insert_speed + dc.bottom_settle_time
+        if dc.phase_durations[dc.phase_names.index("insert")] < search:
+            raise ValueError(f"the insert phase needs at least {search:.2f} s to reach insert_max_depth")
 
     @property
     def tactile_every(self) -> int:

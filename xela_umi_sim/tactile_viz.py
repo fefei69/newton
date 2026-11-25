@@ -90,10 +90,20 @@ class TactilePanel:
         forces: Tactile samples ``(T, n_sensors, 16, 3)`` [N], driver order.
         phase_id: Phase index of every tactile sample ``(T,)``.
         scale: Resolution scale of the panel (1.0 gives 640 x 720).
+        events: Optional ``(time [s], label)`` pairs marked on the time series, e.g. the tactile stop.
     """
 
-    def __init__(self, cfg: Config, t: np.ndarray, forces: np.ndarray, phase_id: np.ndarray, scale: float = 1.0):
+    def __init__(
+        self,
+        cfg: Config,
+        t: np.ndarray,
+        forces: np.ndarray,
+        phase_id: np.ndarray,
+        scale: float = 1.0,
+        events: list[tuple[float, str]] | None = None,
+    ):
         self.cfg = cfg
+        self.events = list(events or [])
         self.vc = cfg.video
         self.t = np.asarray(t, dtype=np.float64)
         self.forces = np.asarray(forces)
@@ -266,6 +276,14 @@ class TactilePanel:
                 if len(points) > 1:
                     shade = colour if s == 0 else tuple(int(0.5 * c + 0.5 * 255) for c in colour)
                     draw.line(points, fill=shade, width=self._px(2), joint="curve")
+        # events: a dashed line through both plots with its label beside it
+        for time, text in self.events:
+            x = float(x_of(time))
+            y, y_end = tops[0] * k, (tops[1] + plot_h) * k
+            while y < y_end:
+                draw.line([(x, y), (x, min(y + 5 * k, y_end))], fill=TEXT, width=SS)
+                y += 9 * k
+            draw.text((x - 5 * k, (tops[1] + 30) * k), text, fill=TEXT, font=tiny, anchor="rm")
         # time axis
         axis_y = (tops[1] + plot_h + 6) * k
         for tick in np.arange(0.0, self.t_end + 1.0e-9, 2.0 if self.t_end > 6.0 else 1.0):
