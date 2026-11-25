@@ -50,8 +50,8 @@ Useful options of `run_demo.py`:
 Test settings (environment variables): `XELA_SIM_DEVICE`, `XELA_SIM_RUNS` (demo runs for T10, default 5),
 `XELA_SIM_VIDEO_SCALE` (default 1.0).
 
-On the 2-core CPU node used here the demo takes about 1.7 min to simulate (13,000 steps at 7.6 ms) and about
-2 min to render; the full test suite takes 12.5 min.
+On the 2-core CPU node used here `run_demo.py` takes about 5 min: 1.7 min to simulate (13,000 steps at about
+7.6 ms each) and the rest to render and encode. The full test suite takes 12.5 min.
 
 ## Versions
 
@@ -210,7 +210,7 @@ The handover asked that nothing else change silently, so here is everything that
   pointing straight down the WXAI's wrist pitch joint reaches its -90 deg limit at about 0.17 m. The 100 mm lift
   fits with 4.5 deg to spare.
 - **Gripper gain raised from 1000 to 4000 N/m.** The stock gain cannot reach a 10 N pad force on a 20 mm part
-  inside the actuator's 0-44 mm control range (it tops out near 4.9 N per pad).
+  inside the actuator's 0-44 mm control range: by calculation it tops out near 4.9 N per pad (not simulated).
 - **Carriage coupling stiffened** (equality `solref` 0.02 to 0.004 s). With the default the following finger
   lagged the driven one by 2.0 mm under the 10 N grip; it is 0.18 mm now.
 - **Arm gains are the MJCF's.** Two things are added on top of the position targets: a velocity feedforward
@@ -218,8 +218,10 @@ The handover asked that nothing else change silently, so here is everything that
   integral term for the sag under the peg's weight. Phase 1 numbers: hold drift 0.000 mm over 5 s, overshoot
   0.82 mm on 1 s moves.
 - **Alignment before insertion uses the simulator's true peg pose** (`demo.part_pose_feedback`). Joint friction
-  (0.1 N m) leaves the stock-gain arm up to 0.3 mm off target, and the peg shifts 0.2-0.5 mm in the hand, against
-  a 0.5 mm clearance. On the real robot this needs perception or a compliant search.
+  (0.1 N m) leaves the stock-gain arm a few tenths of a millimetre off target, and the peg ends up about 0.5 mm
+  off-centre in the hand by the end of the transport, against a 0.5 mm clearance. The one full run made without
+  the correction jammed on the rim, but that was before the tracking fixes; the final configuration has not
+  been tried without it. On the real robot this needs perception or a compliant search.
 - **The peg's top edge sits inside the third taxel row, not in the gap between rows.** MuJoCo box contacts are
   points, so a taxel that overlaps the peg by a sliver carries a full share; aiming for the 0.2 mm gap would need
   0.1 mm positioning. Three rows still load and the fourth stays at zero.
