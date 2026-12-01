@@ -84,6 +84,7 @@ class SceneRenderer:
         self._cache = {}
         self._viewer_fov = None
         self._last_view = None
+        self._shape_color_backup = None
 
         wanted = cfg.video.renderer
         if wanted not in ("auto", "gl", "camera", "rtx"):
@@ -131,6 +132,13 @@ class SceneRenderer:
         )
         # the field of view is written into the USD camera on the first frame and cannot change afterwards
         viewer.camera.fov = vc.camera_fov_deg
+        if vc.rtx_linear_colors and self.model.shape_color is not None:
+            # The configured colours are display (sRGB) values. A path tracer reads them as linear albedo,
+            # which washes every colour out, so hand it the linear values for as long as this renderer lives.
+            colors = self.model.shape_color.numpy()
+            self._shape_color_backup = colors.copy()
+            linear = np.where(colors <= 0.04045, colors / 12.92, ((colors + 0.055) / 1.055) ** 2.4)
+            self.model.shape_color.assign(linear.astype(colors.dtype))
         viewer.set_model(self.model)
         self._viewer = viewer
         self._viewer_fov = float(vc.camera_fov_deg)
@@ -270,6 +278,9 @@ class SceneRenderer:
         if self._viewer is not None:
             self._viewer.close()
             self._viewer = None
+        if self._shape_color_backup is not None:
+            self.model.shape_color.assign(self._shape_color_backup)
+            self._shape_color_backup = None
 
 
 def draw_frame_axes(

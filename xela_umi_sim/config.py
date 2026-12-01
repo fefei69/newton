@@ -435,6 +435,9 @@ class VideoCfg:
     # Settings of the path-traced ViewerRTX route.
     rtx_environment: str = "default"
     """Lighting preset of ``newton.viewer.ViewerRTX``: "default", "studio" or "none"."""
+    rtx_linear_colors: bool = True
+    """Convert the configured display (sRGB) colours to linear albedo for the path tracer. Without it
+    every colour renders washed out."""
     rtx_subframes: int = 4
     """Renders per captured image. The renderer accumulates over time, so more renders give a cleaner image."""
     rtx_warmup_frames: int = 48

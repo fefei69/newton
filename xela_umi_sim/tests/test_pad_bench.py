@@ -169,7 +169,9 @@ def test_optional_outputs():
 
     first, second = realistic(), realistic()
     assert first.shape == (1, 16, 3) and first.dtype == np.float32
-    np.testing.assert_array_equal(first, second)  # seeded: repeatable
+    # seeded: the 4 mN noise repeats. The two simulations themselves agree bit for bit on the CPU
+    # and within about 1e-7 N on CUDA, hence the tolerance.
+    np.testing.assert_allclose(first, second, rtol=0.0, atol=1.0e-5)
     assert float(first[..., 2].min()) >= 0.0
     assert abs(float(first[0, :, 2].sum()) - BOX_WEIGHT) > 1.0e-3  # the layer changes the ideal reading
 
