@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """Offscreen rendering of the scene to numpy images.
 
-Two routes, chosen by ``cfg.video.renderer``:
+Three routes, chosen by ``cfg.video.renderer``:
 
 * ``"gl"``: ``newton.viewer.ViewerGL(headless=True)`` + ``get_frame()``. Needs offscreen
   OpenGL (EGL); pyglet is put in headless mode before the viewer is created.
 * ``"camera"``: ``newton.sensors.SensorCamera``, Newton's Warp ray tracer. Needs no OpenGL
   and runs on the CPU or on CUDA.
+* ``"rtx"``: ``newton.viewer.ViewerRTX(headless=True)`` + ``get_frame()``, NVIDIA's OVRTX
+  path tracer. Needs an RTX-capable GPU and Newton's ``rtx`` extra (``uv sync --extra rtx``);
+  in headless mode it opens no window, so it needs no OpenGL.
 
 ``"auto"`` tries the GL route and falls back to the camera route when no GL context can
-be created (for example on a compute node without EGL).
+be created (for example on a compute node without EGL). It never picks the RTX route.
 """
 
 from __future__ import annotations
@@ -79,11 +82,16 @@ class SceneRenderer:
         self._camera = None
         self._samples = 1
         self._cache = {}
+        self._viewer_fov = None
+        self._last_view = None
 
         wanted = cfg.video.renderer
-        if wanted not in ("auto", "gl", "camera"):
+        if wanted not in ("auto", "gl", "camera", "rtx"):
             raise ValueError(f"unknown renderer {wanted!r}")
-        if wanted in ("auto", "gl"):
+        if wanted == "rtx":
+            self._init_rtx()
+            self.route = "rtx"
+        elif wanted in ("auto", "gl"):
             try:
                 self._init_gl()
                 self.route = "gl"
@@ -106,38 +114,80 @@ class SceneRenderer:
         viewer.set_model(self.model)
         self._viewer = viewer
 
-    def _render_gl(self, state, eye, target, fov_deg, width, height) -> np.ndarray:
+    # ------------------------------------------------------------------ RTX route
+    def _init_rtx(self) -> None:
+        import pyglet
+
+        pyglet.options["headless"] = True  # headless ViewerRTX opens no window; this keeps pyglet off X11
+        vc = self.cfg.video
+        viewer = newton.viewer.ViewerRTX(
+            width=self.width,
+            height=self.height,
+            headless=True,
+            fps=vc.fps,
+            environment=vc.rtx_environment,
+            async_rendering=False,
+            render_settings=dict(vc.rtx_render_settings) or None,
+        )
+        # the field of view is written into the USD camera on the first frame and cannot change afterwards
+        viewer.camera.fov = vc.camera_fov_deg
+        viewer.set_model(self.model)
+        self._viewer = viewer
+        self._viewer_fov = float(vc.camera_fov_deg)
+
+    # ------------------------------------------------------------------ viewer routes (GL, RTX)
+    def _render_viewer(self, state, eye, target, fov_deg, width, height) -> np.ndarray:
         from PIL import Image
 
         viewer = self._viewer
-        d = np.asarray(target, dtype=np.float64) - np.asarray(eye, dtype=np.float64)
+        eye = np.asarray(eye, dtype=np.float64)
+        target = np.asarray(target, dtype=np.float64)
+        d = target - eye
         yaw = math.degrees(math.atan2(d[1], d[0]))
         pitch = math.degrees(math.atan2(d[2], math.hypot(d[0], d[1])))
-        # match the vertical field of view of the requested crop
         aspect, full_aspect = width / height, self.width / self.height
-        if aspect < full_aspect:
-            viewer.camera.fov = fov_deg
+        renders = 1
+        if self.route == "gl":
+            # narrowest view of the full frame that still contains the requested one
+            if aspect < full_aspect:
+                viewer.camera.fov = fov_deg
+            else:
+                viewer.camera.fov = math.degrees(
+                    2.0 * math.atan(math.tan(math.radians(0.5 * fov_deg)) * aspect / full_aspect)
+                )
+            base_fov = viewer.camera.fov
         else:
-            viewer.camera.fov = math.degrees(
-                2.0 * math.atan(math.tan(math.radians(0.5 * fov_deg)) * aspect / full_aspect)
+            # fixed field of view: narrower views are cropped out of the full frame. The path tracer
+            # accumulates over time, so a camera cut needs warm-up renders before the image is clean.
+            vc = self.cfg.video
+            base_fov = self._viewer_fov
+            cut = (
+                self._last_view is None
+                or max(np.linalg.norm(eye - self._last_view[0]), np.linalg.norm(target - self._last_view[1]))
+                > vc.rtx_cut_distance
             )
+            renders = max(1, int(vc.rtx_warmup_frames if cut else vc.rtx_subframes))
+            self._last_view = (eye, target)
         viewer.set_camera(wp.vec3(*[float(v) for v in eye]), pitch, yaw)
-        viewer.begin_frame(0.0)
-        viewer.log_state(state)
-        viewer.end_frame()
+        for _ in range(renders):
+            viewer.begin_frame(0.0)
+            viewer.log_state(state)
+            viewer.end_frame()
         frame = viewer.get_frame().numpy()
-        if (width, height) == (self.width, self.height):
-            return np.ascontiguousarray(frame)
-        # centre-crop to the requested aspect ratio, then resize
-        if aspect < full_aspect:
-            crop_w = round(self.height * aspect)
-            x0 = (self.width - crop_w) // 2
-            frame = frame[:, x0 : x0 + crop_w]
-        else:
-            crop_h = round(self.width / aspect)
-            y0 = (self.height - crop_h) // 2
-            frame = frame[y0 : y0 + crop_h]
-        return np.asarray(Image.fromarray(np.ascontiguousarray(frame)).resize((width, height), Image.LANCZOS))
+        # centre-crop to the requested field of view and aspect ratio, then resize
+        crop_h = self.height * math.tan(math.radians(0.5 * fov_deg)) / math.tan(math.radians(0.5 * base_fov))
+        crop_w = crop_h * aspect
+        if crop_h > self.height + 0.5 or crop_w > self.width + 0.5:
+            raise ValueError(
+                f"the '{self.route}' route cannot render a {fov_deg:.1f} deg, {width}x{height} view "
+                f"from its {base_fov:.1f} deg, {self.width}x{self.height} frame"
+            )
+        crop_h, crop_w = min(self.height, round(crop_h)), min(self.width, round(crop_w))
+        y0, x0 = (self.height - crop_h) // 2, (self.width - crop_w) // 2
+        frame = np.ascontiguousarray(frame[y0 : y0 + crop_h, x0 : x0 + crop_w])
+        if (crop_w, crop_h) == (width, height):
+            return frame
+        return np.asarray(Image.fromarray(frame).resize((width, height), Image.LANCZOS))
 
     # ------------------------------------------------------------------ camera route
     def _init_camera(self) -> None:
@@ -211,12 +261,12 @@ class SceneRenderer:
         """
         width = width or self.width
         height = height or self.height
-        if self.route == "gl":
-            return self._render_gl(state, eye, target, fov_deg, width, height)
+        if self.route in ("gl", "rtx"):
+            return self._render_viewer(state, eye, target, fov_deg, width, height)
         return self._render_camera(state, eye, target, fov_deg, width, height)
 
     def close(self) -> None:
-        """Release the GL viewer, if any."""
+        """Release the GL or RTX viewer, if any."""
         if self._viewer is not None:
             self._viewer.close()
             self._viewer = None

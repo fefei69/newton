@@ -51,7 +51,7 @@ def render_video(episode, path: Path, scale: float = 1.0, max_frames: int | None
         max_frames: Optional limit on the number of frames (for quick tests).
 
     Returns:
-        The render route that was used: ``"gl"`` or ``"camera"``.
+        The render route that was used: ``"gl"``, ``"camera"`` or ``"rtx"``.
     """
     import imageio_ffmpeg  # noqa: PLC0415
 
@@ -89,17 +89,27 @@ def render_video(episode, path: Path, scale: float = 1.0, max_frames: int | None
     writer.send(None)
     n_frames = len(a["frame_t"]) if max_frames is None else min(max_frames, len(a["frame_t"]))
     wall0 = time.perf_counter()
+
+    def render_inset(k: int) -> np.ndarray:
+        body_q = a["frame_body_q"][k]
+        state.body_q.assign(body_q)
+        ee = body_q[scene.ee_body]
+        tcp = ee[:3] + quat_to_matrix(ee[3:7]) @ tcp_offset
+        return renderer.render(state, tcp + np.array(vc.inset_eye_offset), tcp, vc.inset_fov_deg, inset_px, inset_px)
+
     try:
+        # The path tracer accumulates over time, so it must not switch cameras on every frame:
+        # render all close-ups first, then the main view.
+        insets = None
+        if vc.inset and renderer.route == "rtx":
+            insets = [render_inset(k).copy() for k in range(n_frames)]
+            logger.info("rendered %d close-ups (%.1f s)", n_frames, time.perf_counter() - wall0)
         for k in range(n_frames):
             body_q = a["frame_body_q"][k]
             state.body_q.assign(body_q)
             image = renderer.render(state, eye, target, vc.camera_fov_deg, sim_w, sim_h).copy()
             if vc.inset:
-                ee = body_q[scene.ee_body]
-                tcp = ee[:3] + quat_to_matrix(ee[3:7]) @ tcp_offset
-                inset = renderer.render(
-                    state, tcp + np.array(vc.inset_eye_offset), tcp, vc.inset_fov_deg, inset_px, inset_px
-                )
+                inset = insets[k] if insets is not None else render_inset(k)
                 image = _paste_inset(image, inset, margin=_even(12 * sim_h / vc.sim_height))
             tactile = panel.frame(int(a["frame_tactile_index"][k]), float(a["frame_t"][k]), int(a["frame_phase_id"][k]))
             frame = np.ascontiguousarray(np.hstack([image, tactile]), dtype=np.uint8)

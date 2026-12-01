@@ -409,7 +409,8 @@ class VideoCfg:
     crf: int = 20
     renderer: str = "auto"
     """"auto" tries ViewerGL(headless=True) and falls back to the ray-traced SensorCamera;
-    "gl" or "camera" force one route."""
+    "gl" or "camera" force one route. "rtx" selects the path-traced ViewerRTX (needs an RTX-capable
+    GPU and Newton's ``rtx`` extra); "auto" never picks it."""
     background: tuple[int, int, int] = (214, 222, 232)
 
     # Settings of the ray-traced SensorCamera route (the GL viewer has its own lighting and MSAA).
@@ -428,6 +429,18 @@ class VideoCfg:
     """Ambient light on downward-facing surfaces."""
     checker_floor: bool = True
     """Checkerboard texture on the floor, as a depth cue behind the table."""
+
+    # Settings of the path-traced ViewerRTX route.
+    rtx_environment: str = "default"
+    """Lighting preset of ``newton.viewer.ViewerRTX``: "default", "studio" or "none"."""
+    rtx_subframes: int = 4
+    """Renders per captured image. The renderer accumulates over time, so more renders give a cleaner image."""
+    rtx_warmup_frames: int = 48
+    """Renders before the first image and after every camera cut, to flush the accumulated history."""
+    rtx_cut_distance: float = 0.05
+    """Camera jump that counts as a cut [m]."""
+    rtx_render_settings: dict = field(default_factory=dict)
+    """Extra ``omni:rtx:*`` render settings, ``{name: (usd_type, value)}``, passed to the viewer unchanged."""
 
 
 @dataclass

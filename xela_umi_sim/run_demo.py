@@ -308,7 +308,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR, help="Where to write the video and logs.")
     parser.add_argument("--name", default="demo", help="Base name of the output files.")
     parser.add_argument("--no-video", action="store_true", help="Simulate and log only.")
-    parser.add_argument("--renderer", default=None, choices=("auto", "gl", "camera"), help="Rendering route.")
+    parser.add_argument("--renderer", default=None, choices=("auto", "gl", "camera", "rtx"), help="Rendering route.")
     parser.add_argument("--video-scale", type=float, default=1.0, help="Scale factor of the video resolution.")
     parser.add_argument("--part", default="peg", choices=("peg", "hex"), help="Part to grasp.")
     parser.add_argument("--hex-yaw-deg", type=float, default=0.0, help="Yaw of the hex prism (0: flats, 30: corners).")

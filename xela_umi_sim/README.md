@@ -305,6 +305,14 @@ Within that, `config.py` (`video.*`, `arm.color`, `arm.smooth_shading_angle_deg`
 These are display-only: the physics log is byte-for-byte the same with and without them. The first version of
 the video had none of them (one ray per pixel, default lighting, flat-shaded dark arm).
 
+**RTX route (unverified).** `--renderer rtx` (`video.renderer = "rtx"`) renders with `newton.viewer.ViewerRTX`,
+NVIDIA's OVRTX path tracer, which is the same renderer family Isaac Sim uses. It needs an RTX-capable GPU
+and `uv sync --extra rtx` (NVIDIA's proprietary `ovrtx` package); headless, it opens no window and needs no OpenGL. `"auto"` never picks it. The code path is written against the
+viewer's API but **has not produced a frame yet**; it could not run on the CPU node this was built on. Two
+things differ from the other routes: the viewer's field of view is fixed when it starts, so the close-up is
+cropped out of a full frame, and the path tracer accumulates over time, so the video renders all close-ups
+first and then the main view (`video.rtx_*` settings).
+
 ## Progress log
 
 | Phase | What works | What doesn't | Screenshot |
