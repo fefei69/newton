@@ -7,16 +7,18 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
 
 ## Status
 
-- **Phases 0-6 are implemented and pass on the CPU.** `python xela_umi_sim/run_demo.py` writes the video and the
-  logs, and `pytest xela_umi_sim/tests` passes: 18 tests, covering T1-T10 plus seven extra checks.
-- **Nothing has been run on a GPU.** The machine this was built on has no NVIDIA GPU, so everything ran on Warp's
-  `cpu` device. The code picks CUDA automatically when it is available, but that path is unverified, including
-  T9 (repeatability), which the Newton docs do not promise bit-for-bit on CUDA.
-- **The video was rendered with Newton's ray-traced `SensorCamera`,** not `ViewerGL(headless=True)`. The node has
-  no EGL. The `ViewerGL` route is implemented and tried first, but it has never produced a frame here. The
-  camera sensor's shading is basic, so the picture is plain; see [Rendering route](#rendering-route).
-- **Phase 7:** the sensor realism layer and `n_sensors = 2` are in. The two-sensor demo runs and inserts the
-  peg, but no two-sensor video has been encoded. Hydroelastic contact and fin-ray compliance are not done.
+- **Phases 0-6 are implemented and pass on the CPU and on CUDA.** `python xela_umi_sim/run_demo.py` writes the
+  video and the logs, and `pytest xela_umi_sim/tests` passes on both devices: 18 tests, covering T1-T10 plus
+  seven extra checks.
+- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02, one Slurm job on 2026-12-01). The demo inserts
+  the peg and the tactile stop fires at 11.79 s, as on the CPU. CUDA runs are not bit-for-bit repeatable, so
+  T9 uses a statistical check there; see [Validation results](#validation-results).
+- **Three render routes work.** The CPU node this was built on has no GPU and no EGL, so `outputs/demo.mp4` there
+  comes from Newton's ray-traced `SensorCamera`, which is plain. On the GPU node both `ViewerGL(headless=True)`
+  and the path-traced `ViewerRTX` rendered the full video; `--renderer rtx` gives by far the best picture. See
+  [Rendering route](#rendering-route).
+- **Phase 7:** the sensor realism layer and `n_sensors = 2` are in, and the two-sensor demo has a video (RTX
+  route). Hydroelastic contact and fin-ray compliance are not done.
 - **One expected signal is missing:** at edge contact z does not become uneven across rows. The handover says to
   treat that as a bug; it is open. See the phase table.
 - **One contact target is missed by a wide margin:** the pad indents 0.028 mm under the 5 N test box, against a
@@ -38,13 +40,24 @@ python xela_umi_sim/phase_checks.py   # checkpoints of phases 0-3, outputs/phase
 
 `uv sync` removes packages that are not in `uv.lock`, so repeat the `uv pip install` line after any later sync.
 
+For the path-traced video, on a machine with an RTX-capable NVIDIA GPU:
+
+```bash
+uv sync --extra examples --extra rtx              # adds NVIDIA's ovrtx and ovstage
+uv pip install -r xela_umi_sim/requirements.txt
+python xela_umi_sim/run_demo.py --renderer rtx
+```
+
+`ovrtx` is proprietary (NVIDIA Software License Agreement; using it means accepting it) and sends NVIDIA one
+start-up report with its name and version unless `NVIDIA_OMNIVERSE_PRODUCT_TELEMETRY_DISABLED=1` is set.
+
 Useful options of `run_demo.py`:
 
 | Option | Effect |
 |---|---|
 | `--device cpu` / `--device cuda:0` | Warp device (default: CUDA if available, else CPU) |
 | `--n-sensors 2` | second pad on the other finger becomes sensor 1 |
-| `--renderer gl` / `camera` | force one render route (default `auto`: GL, then camera) |
+| `--renderer gl` / `camera` / `rtx` | force one render route (default `auto`: GL, then camera; never RTX) |
 | `--no-video`, `--video-scale 0.5` | skip or shrink the video |
 | `--part hex --hex-yaw-deg 30` | optional clip: grasp the hex prism across two corners (0 = two flats), lift and hold. Run with `--no-video` only so far |
 | `--raw`, `--realism` | also log placeholder raw counts; enable the realism layer |
@@ -56,6 +69,11 @@ On the 2-core CPU node used here `run_demo.py` takes about 9 min: 1.7 min to sim
 7.6 ms each) and the rest to render at 4 rays per pixel and encode. The full test suite took 18 min, measured
 with a second job on the same two cores for half of that time.
 
+On the L40S node (8 CPU cores) the simulation takes about 93 s on CUDA, the same 7 ms per step as on the CPU:
+one world gains nothing from the GPU. The RTX video takes about 80 s more, the full test suite 9 min, and the
+first CUDA run about 3 min extra to compile kernels. The first RTX frame on a machine takes about 3 min while
+the renderer compiles its shaders.
+
 ## Versions
 
 | | |
@@ -66,6 +84,8 @@ with a second job on the same two cores for half of that time.
 | mujoco (`mujoco-core`) | 4.0.1 |
 | mujoco_warp | 4.0.1 |
 | Python | 3.12.15 |
+| ovrtx, ovstage (RTX route only) | 0.7.0.1794596436, 0.4.0.1794520352 |
+| GPU used for the CUDA and RTX results | NVIDIA L40S, driver 610.43.02 |
 | WXAI model | `TrossenRobotics/trossen_arm_mujoco` @ `77aba5d3`, BSD-3 (see `assets/trossen_wxai/SOURCE.md`) |
 
 The pins are in `requirements.txt`; `outputs/demo_meta.json` records the versions of every run.
@@ -138,7 +158,8 @@ Other runs, logs only:
 
 ## Validation results
 
-All on the CPU device. "Extra" rows are checks beyond the ten in the handover.
+The numbers in the table are from the CPU device; all 18 tests also pass on CUDA (see below the table).
+"Extra" rows are checks beyond the ten in the handover.
 
 | Test | Result | Measured |
 |---|---|---|
@@ -150,7 +171,7 @@ All on the CPU device. "Extra" rows are checks beyond the ten in the handover.
 | T6 Hold | pass | slide 0.097 mm in 3 s; shear along gravity 1.467 N (half weight 1.4715 N, -0.3 %); std over the last 2 s 0.008 % |
 | T7 Edge | pass | cable-side row reads exactly 0; the three rows on the peg read 3.36 N each |
 | T8 No pull | pass | minimum normal reading 0 N over the whole demo |
-| T9 Repeat | pass | runs are bit-for-bit identical on the CPU (maximum difference 0 N) |
+| T9 Repeat | pass | runs are bit-for-bit identical on the CPU (maximum difference 0 N); on CUDA they are not, and the check is statistical (below) |
 | T10 End to end | pass | MP4 (H.264, yuv420p, 1600 x 720, 30 fps) and NPZ written; peg inserted in 5 of 5 runs |
 | Extra: static press chatter | pass | sum z std 2.5e-6 N |
 | Extra: friction pair | pass | skin 1.0 on part 0.8 behaves as 1.0: holds 4.74 N on the 5 N box, slides at 5.5 N |
@@ -160,8 +181,23 @@ All on the CPU device. "Extra" rows are checks beyond the ten in the handover.
 | Extra: default taxel order | pass | driver index 0 at the cable-side-left corner, row-major |
 | Extra: no pulling force on the bench | pass | minimum normal reading 0 N over all bench presses and pushes |
 
-Read T10 and T9 together: on the CPU the five runs are identical, so "5 of 5" is one result five times. It
-becomes a real repeatability test only on a device that is not bit-for-bit deterministic.
+Read T10 and T9 together: on the CPU the five runs are identical, so "5 of 5" is one result five times. On
+CUDA the runs differ, and the peg was still inserted in 5 of 5.
+
+**CUDA (L40S).** 18 of 18 pass, with two tests changed because they assumed bit-for-bit repeatable simulations:
+
+- **T9.** The handover's criterion (two same-seed runs within 1e-4 N) holds on the CPU and fails on CUDA. Five
+  same-seed CUDA runs (ten pairs) agreed within 0.005 N everywhere except at the impact when the peg touches
+  the fixture rim: one or two samples at t = 9.77 s, where single taxels differed by up to 0.46 N and the summed
+  force by up to 1.29 N. The outcome was the same in all five: tactile stop at 11.79 s, final peg position
+  within 0.003 mm. A CUDA run differs from the CPU run by the same amount at the same sample (0.16 N). On CUDA
+  the test therefore checks that 99.9 % of all readings agree within 0.02 N, that the tactile stop is within
+  one tactile sample, and that the final peg position is within 0.1 mm. On the CPU it still checks 1e-4 N.
+  Margin of the CUDA check: over the ten pairs the 99.9 % quantile was at most 0.0034 N, and at most 20 of the
+  65,232 readings exceeded 0.02 N, where the quantile allows 65. Those ten pairs were checked from saved logs;
+  the test itself ran once under pytest on the GPU, on two further runs, and passed.
+- **Extra: optional outputs.** The realism-layer seed check compared two simulations exactly; on CUDA they differ
+  by about 1e-7 N. It now compares within 1e-5 N, far below the 4 mN noise it checks.
 
 ## Config knobs
 
@@ -251,9 +287,13 @@ The handover asked that nothing else change silently, so here is everything that
 - T4 uses sixteen 1 kg probes on vertical slides, pressed with 1 N one at a time.
 - Shear arrows are clipped at one cell (0.2 N) and drawn darker beyond that.
 - The time series is two stacked plots, not one plot with two y scales.
+- T9 keeps the handover's 1e-4 N criterion on the CPU only. On CUDA it is a statistical check, because CUDA runs
+  are not bit-for-bit repeatable; the measurements are under [Validation results](#validation-results).
+- The video's look is not the handover's: light grey arm (the real one is black), light table and backdrop, and
+  a camera pulled back to keep the whole arm in frame. Display only; the physics log is identical.
 
-**Files added to the planned layout:** `sim.py` (solver, contacts, tactile sampling), `render.py` (GL and camera
-routes), `video.py` (frame assembly and encoding), `phase_checks.py`.
+**Files added to the planned layout:** `sim.py` (solver, contacts, tactile sampling), `render.py` (GL, camera
+and RTX routes), `video.py` (frame assembly and encoding), `phase_checks.py`.
 
 **Commits:** not strictly one per phase. Phases 1 and 2 share a commit (`scene.py` builds the arm and the
 fingers), the arm tests of phase 4 landed with phase 6 because they need the demo loop, and the documentation
@@ -261,7 +301,8 @@ and later fixes are separate commits.
 
 ## Known limitations
 
-- **CPU only so far.** See Status. Run the tests on the lab's GPU machine before relying on any number here.
+- **CUDA results come from one machine and one day** (L40S, driver 610.43.02). Run the tests on the lab's GPU
+  machine before relying on them; the T9 thresholds on CUDA were set from five runs there.
 - **Skin softness is 18 times stiffer than the target** (0.028 mm vs about 0.5 mm at 5 N). MuJoCo's contact
   softness scales with the masses behind the contact and with the load per contact point, and shares its
   regulariser with friction creep. Tuning T3 to 0.5 mm would sink the peg several millimetres into the pads in
@@ -281,12 +322,34 @@ and later fixes are separate commits.
 
 ## Rendering route
 
-`render.py` tries `ViewerGL(headless=True)` + `get_frame()` first (it sets `pyglet.options["headless"] = True`,
-which that viewer needs on a machine without a display) and falls back to `newton.sensors.SensorCamera`.
-**This work used the camera route for every image**, because the node has no EGL library. The close-up inset and
-the sensor-axis overlay are drawn the same way on both routes.
+`render.py` has three routes (`video.renderer`, `--renderer`):
 
-`SensorCamera` is Newton's camera *sensor*: a Warp ray tracer built to produce observations for policies, not
+| Route | What it is | Needs | Status |
+|---|---|---|---|
+| `camera` | `newton.sensors.SensorCamera`, Newton's Warp ray tracer | nothing extra; runs on the CPU | used for every image on the CPU node |
+| `gl` | `newton.viewer.ViewerGL(headless=True)` + `get_frame()` | offscreen OpenGL (EGL) | failed on the CPU node (no EGL); rendered the full video on the L40S node |
+| `rtx` | `newton.viewer.ViewerRTX(headless=True)` + `get_frame()`, NVIDIA's OVRTX path tracer (the renderer family Isaac Sim uses) | RTX-capable GPU, `uv sync --extra rtx` | rendered the full video on the L40S node |
+
+`"auto"` tries `gl` and falls back to `camera`. It never picks `rtx`, which needs a proprietary package. The
+close-up inset and the sensor-axis overlay are drawn the same way on every route.
+
+**RTX route.** This gives the picture closest to Isaac Sim: soft shadows, ambient occlusion and bounce light.
+What it needed:
+
+- **Linear colours.** The configured colours are display (sRGB) values. The path tracer reads them as linear
+  albedo, which washed every colour out, so the route converts them while it renders (`video.rtx_linear_colors`).
+- **Fixed field of view.** The viewer writes its field of view into the USD camera on the first frame, so the
+  close-up is cropped out of a full frame instead of using its own lens.
+- **No camera switching.** The path tracer accumulates over time. The video renders all close-ups first, then
+  the main view, with warm-up renders after each cut (`video.rtx_warmup_frames`, `rtx_subframes`).
+- **Lighting preset.** `video.rtx_environment = "default"` (dome plus one distant light). `"studio"` over-exposes
+  this light scene.
+- Headless, the viewer opens no window, so it needs no OpenGL.
+
+**GL route.** It works, but with the light palette its picture is pale: light surfaces clip to near-white, and
+the viewer draws its own checkered ground. Nothing was tuned for it.
+
+**Camera route.** `SensorCamera` is Newton's camera *sensor*: a Warp ray tracer built to produce observations for policies, not
 presentation renders. It has diffuse shading, one directional light with hard-edged shadows and a two-colour
 ambient term. It has no specular highlights, soft shadows or ambient occlusion, so the picture stays flat
 compared with the GL viewer whatever the settings.
@@ -304,16 +367,9 @@ Within that, `config.py` (`video.*`, `arm.color`, `arm.smooth_shading_angle_deg`
 | arm mesh normals | smoothed below 35 deg | the STL meshes have no normals, so every triangle was shaded flat |
 | `checker_floor` | off | a plain light floor reads cleaner; the checkerboard added clutter behind the arm |
 
-These are display-only: the physics log is byte-for-byte the same with and without them. The first version of
-the video had none of them (one ray per pixel, default lighting, flat-shaded dark arm).
-
-**RTX route (unverified).** `--renderer rtx` (`video.renderer = "rtx"`) renders with `newton.viewer.ViewerRTX`,
-NVIDIA's OVRTX path tracer, which is the same renderer family Isaac Sim uses. It needs an RTX-capable GPU
-and `uv sync --extra rtx` (NVIDIA's proprietary `ovrtx` package); headless, it opens no window and needs no OpenGL. `"auto"` never picks it. The code path is written against the
-viewer's API but **has not produced a frame yet**; it could not run on the CPU node this was built on. Two
-things differ from the other routes: the viewer's field of view is fixed when it starts, so the close-up is
-cropped out of a full frame, and the path tracer accumulates over time, so the video renders all close-ups
-first and then the main view (`video.rtx_*` settings).
+These are display-only: the physics log is byte-for-byte the same with and without them (checked again on the
+CPU after the palette and camera change). The first version of the video had none of them (one ray per pixel,
+default lighting, flat-shaded dark arm).
 
 ## Progress log
 
@@ -325,8 +381,8 @@ first and then the main view (`video.rtx_*` settings).
 | 3 Readout | `(n, 16, 3)` float32 at 100 Hz; exactly 0 N for 2 s without contact | - | `outputs/phase3.png` |
 | 4 Validation | T1-T7 and the bench extras pass | softness target missed | - |
 | 5 Demo task | all 12 phases pass their checks; insertion runs to the bottom of the hole (31.0 mm) and stops on the tactile signal | needs true peg pose for alignment | - |
-| 6 Video and logs | `demo.mp4` 1600 x 720 at 30 fps, synced panel; `demo_log.npz`, `demo_meta.json`; T8-T10 pass | GL route unverified | `outputs/demo.mp4` |
-| 7 Stretch | realism layer; `n_sensors = 2` demo run inserts the peg; hex prism clips (logs only) | hydroelastic, fin-ray compliance not done | - |
+| 6 Video and logs | `demo.mp4` 1600 x 720 at 30 fps, synced panel; `demo_log.npz`, `demo_meta.json`; T8-T10 pass on the CPU and on CUDA; GL and RTX routes render the video on an L40S | GL picture is pale | `outputs/demo.mp4` |
+| 7 Stretch | realism layer; `n_sensors = 2` demo run inserts the peg; two-sensor video (RTX route); hex prism clips (logs only) | hydroelastic, fin-ray compliance not done | - |
 
 `outputs/` is git-ignored; `phase_checks.py` and `run_demo.py` regenerate everything in it.
 
