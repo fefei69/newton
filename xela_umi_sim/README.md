@@ -298,9 +298,11 @@ Within that, `config.py` (`video.*`, `arm.color`, `arm.smooth_shading_angle_deg`
 | `anti_aliasing`, `samples` | `"msaa"`, 4 rays per pixel | one ray per pixel gives jagged edges; `"ssaa"` is cleaner still and about 1.6 times slower |
 | `light_direction` | from in front of the arm | keeps the arm's shadow off the peg and fixture |
 | `ambient_sky`, `ambient_ground` | 0.5, 0.2 | the renderer's default (0.2, 0.05) leaves unlit sides nearly black |
-| arm colour | mid grey, not the MJCF's near-black | a black arm renders as a silhouette with no visible form |
+| arm colour | light grey, not the MJCF's near-black | a black arm renders as a silhouette with no visible form; light grey shows the links' shape |
+| camera | front quarter view, pulled back | the whole arm stays in frame in every phase; the close-up inset shows the fingertips |
+| table, floor, background | light, low-contrast | the red peg, blue fixture and orange fingers stand out |
 | arm mesh normals | smoothed below 35 deg | the STL meshes have no normals, so every triangle was shaded flat |
-| `checker_floor` | on | depth cue behind the table |
+| `checker_floor` | off | a plain light floor reads cleaner; the checkerboard added clutter behind the arm |
 
 These are display-only: the physics log is byte-for-byte the same with and without them. The first version of
 the video had none of them (one ray per pixel, default lighting, flat-shaded dark arm).

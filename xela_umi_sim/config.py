@@ -49,9 +49,9 @@ class TableCfg:
     leg_size: float = 0.05
     leg_inset: float = 0.06
     mu: float = 0.6
-    color: tuple[float, float, float] = (0.74, 0.62, 0.46)
+    color: tuple[float, float, float] = (0.84, 0.78, 0.68)
     leg_color: tuple[float, float, float] = (0.35, 0.35, 0.38)
-    floor_color: tuple[float, float, float] = (0.62, 0.64, 0.67)
+    floor_color: tuple[float, float, float] = (0.80, 0.82, 0.85)
 
 
 @dataclass
@@ -103,9 +103,10 @@ class ArmCfg:
 
     seed_q: tuple[float, ...] = (0.0, 1.55, 1.3, -1.3, 0.0, 0.0)
     """IK seed for a gripper-down pose above the table [rad]."""
-    color: tuple[float, float, float] | None = (0.34, 0.36, 0.40)
-    """Display colour of the arm's visual meshes (``None`` keeps the MJCF's near-black, which
-    renders as a silhouette without any visible form)."""
+    color: tuple[float, float, float] | None = (0.80, 0.81, 0.83)
+    """Display colour of the arm's visual meshes: light grey, so the links show their form against
+    the light scene (``None`` keeps the MJCF's near-black, the real arm's colour, which renders as
+    a silhouette in the ray-traced camera route)."""
     smooth_shading_angle_deg: float | None = 35.0
     """Give the arm's visual meshes per-vertex normals so curved surfaces shade smoothly; edges
     sharper than this angle stay crisp. The STL files carry no normals, so without this every
@@ -387,9 +388,10 @@ class VideoCfg:
     panel_width: int = 640
     map_height: int = 400
     plot_height: int = 320
-    camera_pos_offset: tuple[float, float, float] = (0.73, -0.50, 0.39)
-    """Camera position relative to the arm base [m]: about 45 deg from the side."""
-    camera_target_offset: tuple[float, float, float] = (0.23, 0.01, 0.10)
+    camera_pos_offset: tuple[float, float, float] = (0.90, -0.60, 0.50)
+    """Camera position relative to the arm base [m]: front quarter view, far enough back that the
+    whole arm stays in frame in every phase (the close-up inset shows the fingertips)."""
+    camera_target_offset: tuple[float, float, float] = (0.17, 0.0, 0.16)
     camera_fov_deg: float = 34.0
     inset: bool = True
     """Draw a close-up inset of the fingertips in the corner of the sim view."""
@@ -411,7 +413,7 @@ class VideoCfg:
     """"auto" tries ViewerGL(headless=True) and falls back to the ray-traced SensorCamera;
     "gl" or "camera" force one route. "rtx" selects the path-traced ViewerRTX (needs an RTX-capable
     GPU and Newton's ``rtx`` extra); "auto" never picks it."""
-    background: tuple[int, int, int] = (214, 222, 232)
+    background: tuple[int, int, int] = (236, 239, 243)
 
     # Settings of the ray-traced SensorCamera route (the GL viewer has its own lighting and MSAA).
     anti_aliasing: str = "msaa"
@@ -427,8 +429,8 @@ class VideoCfg:
     """Ambient light on upward-facing surfaces (the renderer's default 0.2 leaves shadowed sides nearly black)."""
     ambient_ground: tuple[float, float, float] = (0.22, 0.21, 0.20)
     """Ambient light on downward-facing surfaces."""
-    checker_floor: bool = True
-    """Checkerboard texture on the floor, as a depth cue behind the table."""
+    checker_floor: bool = False
+    """Checkerboard texture on the floor (camera route only). Off: a plain light floor reads cleaner."""
 
     # Settings of the path-traced ViewerRTX route.
     rtx_environment: str = "default"
