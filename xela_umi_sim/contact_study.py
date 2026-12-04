@@ -41,6 +41,7 @@ BOX_WEIGHT = 5.0
 BOX_HALF = (0.015, 0.015, 0.010)
 PUSH = 2.0
 TILT_TORQUE = 0.010
+LOAD_TIME = 1.0
 
 
 def make_config(args) -> Config:
@@ -81,6 +82,20 @@ def ramp(sim: Sim, body: int, force, torque=(0.0, 0.0, 0.0), ramp_time: float = 
     sim.run(hold)
 
 
+def lower_box(sim: Sim, scene, hold: float = 1.0) -> None:
+    """Lower the box gently: carry its weight at first and release it over ``LOAD_TIME``.
+
+    A dropped box enters the skin with speed, and a soft MuJoCo contact answers on its own time
+    constant whatever the mass, so even a 0.1 mm drop overshoots by a millimetre or more.
+    """
+    steps = round(LOAD_TIME / sim.dt)
+    for i in range(steps):
+        sim.set_body_force(scene.probe_body, (0.0, 0.0, BOX_WEIGHT * (1.0 - (i + 1) / steps)))
+        sim.step()
+    sim.set_body_force(scene.probe_body, (0.0, 0.0, 0.0))
+    sim.run(hold)
+
+
 def read(sim: Sim) -> np.ndarray:
     return sim.sample_tactile()[0].astype(np.float64)
 
@@ -93,7 +108,7 @@ def sink(sim: Sim, scene) -> float:
 def check_press(cfg: Config) -> dict:
     scene = build_bench(cfg, probe="box", box_half=BOX_HALF, box_weight=BOX_WEIGHT)
     sim = Sim(scene)
-    sim.run(1.0)
+    lower_box(sim, scene)
     trace = []
     for _ in range(300):
         sim.step()
@@ -139,7 +154,7 @@ def check_half_cover(cfg: Config) -> dict:
         cfg, probe="box", box_half=(float(half[0]), float(half[1]), BOX_HALF[2]), box_weight=BOX_WEIGHT, box_yaw=0.0
     )
     sim = Sim(scene)
-    sim.run(1.3)
+    lower_box(sim, scene)
     out = read(sim)
     x, _ = taxel_x(cfg)
     outer = np.abs(x) > 0.5 * edge
@@ -149,6 +164,7 @@ def check_half_cover(cfg: Config) -> dict:
         "inner_mean": float(out[~outer, 2].mean()),
         "outer_over_inner": float(out[outer, 2].mean() / max(out[~outer, 2].mean(), 1e-9)),
         "expected_outer_over_inner": 0.5,
+        "sink_mm": 1e3 * sink(sim, scene),
     }
 
 
@@ -156,16 +172,16 @@ def check_tilt(cfg: Config) -> dict:
     """5 N box with a torque about the sensor y axis; compare with a linear pressure field."""
     scene = build_bench(cfg, probe="box", box_half=BOX_HALF, box_weight=BOX_WEIGHT)
     sim = Sim(scene)
-    sim.run(1.0)
+    lower_box(sim, scene)
     r_ws = bench_sensor_rotation(cfg)
     ramp(sim, scene.probe_body, (0.0, 0.0, 0.0), TILT_TORQUE * r_ws[:, 1])
     out = read(sim)
     x, _ = taxel_x(cfg)
     z = out[:, 2]
-    # a torque +M about sensor y on the box, with the skin normal along sensor z, loads the -x side
+    # a torque +M about sensor y on the box presses its +x side into the skin
     slope_expected = TILT_TORQUE / float((x**2).sum())
-    expected = BOX_WEIGHT / 16.0 - slope_expected * x
-    slope = float(-np.polyfit(x, z, 1)[0])
+    expected = BOX_WEIGHT / 16.0 + slope_expected * x
+    slope = float(np.polyfit(x, z, 1)[0])
     columns = {f"x={1e3 * v:+.2f}mm": float(z[np.isclose(x, v)].mean()) for v in sorted(set(x.tolist()))}
     return {
         "sum_z": float(z.sum()),
