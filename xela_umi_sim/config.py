@@ -283,6 +283,10 @@ class ContactCfg:
     """Half-width of the band around each surface in which the distance field is stored [m]."""
     hydro_anchor_contact: bool = True
     """Add a contact at the centre of pressure of each patch, which keeps the patch's moment."""
+    hydro_normal_matching: bool = True
+    """Rotate the reduced contacts' normals so that their sum points along the patch's total force."""
+    hydro_reduce_contacts: bool = True
+    """Reduce each patch to a representative set of contacts (False passes every surface triangle on)."""
 
     @property
     def use_mujoco_contacts(self) -> bool:

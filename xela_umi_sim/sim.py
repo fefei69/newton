@@ -60,7 +60,11 @@ class Sim:
                 soft_contact_max=0,
                 reduce_contacts=True,
                 broad_phase="explicit",
-                sdf_hydroelastic_config=HydroelasticSDF.Config(anchor_contact=con.hydro_anchor_contact),
+                sdf_hydroelastic_config=HydroelasticSDF.Config(
+                    reduce_contacts=con.hydro_reduce_contacts,
+                    anchor_contact=con.hydro_anchor_contact and con.hydro_reduce_contacts,
+                    normal_matching=con.hydro_normal_matching,
+                ),
             )
         else:
             self.pipeline = newton.CollisionPipeline(model, soft_contact_max=0)
