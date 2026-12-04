@@ -10,7 +10,8 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
 - **Phases 0-6 are implemented and pass on the CPU and on CUDA.** `python xela_umi_sim/run_demo.py` writes the
   video and the logs, and `pytest xela_umi_sim/tests` passes on both devices: 18 tests, covering T1-T10 plus
   seven extra checks.
-- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02, one Slurm job on 2026-12-01). The demo inserts
+- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02, one Slurm job on 2026-12-01, before the
+  contact-model switch of 2026-12-04 was added; the tests have not been re-run on CUDA since). The demo inserts
   the peg and the tactile stop fires at 11.79 s, as on the CPU. CUDA runs are not bit-for-bit repeatable, so
   T9 uses a statistical check there; see [Validation results](#validation-results).
 - **Three render routes work.** The CPU node this was built on has no GPU and no EGL, so `outputs/demo.mp4` there
@@ -18,7 +19,8 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
   and the path-traced `ViewerRTX` rendered the full video; `--renderer rtx` gives by far the best picture. See
   [Rendering route](#rendering-route).
 - **Phase 7:** the sensor realism layer and `n_sensors = 2` are in, and the two-sensor demo has a video (RTX
-  route). Hydroelastic contact and fin-ray compliance are not done.
+  route). Hydroelastic contact was tried on a bench and not adopted (`notes/contact_models.md`); fin-ray
+  compliance is not done.
 - **One expected signal is missing:** at edge contact z does not become uneven across rows. The handover says to
   treat that as a bug; it is open. See the phase table.
 - **One contact target is missed by a wide margin:** the pad indents 0.028 mm under the 5 N test box, against a
@@ -318,7 +320,12 @@ and later fixes are separate commits.
 - **Rigid fingers, placeholder geometry** (Q3). No fin-ray compliance.
 - **Taxel order and shear signs are unconfirmed** (Q2).
 - **Edge contact does not show uneven z across rows** (open bug, see the phase table).
-- **Hydroelastic contact (Phase 7) was not attempted.** Newton's primitive SDFs need CUDA.
+- **Hydroelastic contact (Phase 7) was tried and not adopted.** `contact.model` now switches between the
+  validated MuJoCo contacts (default), Newton contacts with gains in force units, and hydroelastic contact
+  (CUDA only). The result is mixed: hydroelastic gave readings that follow the covered area and a skin about 6
+  times softer, but with shear noise, short of the softness target, and slow when made softer; Newton contacts
+  reach the softness target on the bench but failed two checks in the grasp. Numbers, and which runs were not
+  valid, are in `notes/contact_models.md`. The demo and the tests use the default only.
 
 ## Rendering route
 
@@ -382,7 +389,7 @@ default lighting, flat-shaded dark arm).
 | 4 Validation | T1-T7 and the bench extras pass | softness target missed | - |
 | 5 Demo task | all 12 phases pass their checks; insertion runs to the bottom of the hole (31.0 mm) and stops on the tactile signal | needs true peg pose for alignment | - |
 | 6 Video and logs | `demo.mp4` 1600 x 720 at 30 fps, synced panel; `demo_log.npz`, `demo_meta.json`; T8-T10 pass on the CPU and on CUDA; GL and RTX routes render the video on an L40S | GL picture is pale | `outputs/demo.mp4` |
-| 7 Stretch | realism layer; `n_sensors = 2` demo run inserts the peg; two-sensor video (RTX route); hex prism clips (logs only) | hydroelastic, fin-ray compliance not done | - |
+| 7 Stretch | realism layer; `n_sensors = 2` demo run inserts the peg; two-sensor video (RTX route); hex prism clips (logs only) | hydroelastic tried on the bench, not adopted (`notes/contact_models.md`); fin-ray compliance not done | - |
 
 `outputs/` is git-ignored; `phase_checks.py` and `run_demo.py` regenerate everything in it.
 
@@ -399,6 +406,7 @@ default lighting, flat-shaded dark arm).
 | `run_demo.py` | demo loop, logging, entry point |
 | `tactile_viz.py`, `video.py`, `render.py` | tactile panel, video assembly, scene rendering |
 | `phase_checks.py` | phase 0-3 checkpoints |
+| `contact_study.py` | bench scorecard for the three contact models (`notes/contact_models.md`) |
 | `tests/` | T1-T10 |
 | `notes/` | contact-parameter findings; a MuJoCo Warp contact tie with a repro script |
 | `calib/xela_raw_calib.json` | placeholder raw-count calibration |
