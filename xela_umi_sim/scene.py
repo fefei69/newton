@@ -25,7 +25,7 @@ import warp as wp
 import newton
 
 from .config import Config
-from .xela_pad import PadHandle, add_pad, material_attributes, quat_to_matrix
+from .xela_pad import PadHandle, add_pad, contact_attributes, contact_shape_cfg, quat_to_matrix
 
 
 @dataclass
@@ -91,16 +91,10 @@ def _index(labels: list[str], name: str) -> int:
     return hits[0]
 
 
-def _shape_cfg(cfg: Config, mu: float, density: float = 0.0, visible: bool = True) -> newton.ModelBuilder.ShapeConfig:
-    con = cfg.contact
-    return newton.ModelBuilder.ShapeConfig(
-        density=density,
-        mu=mu,
-        mu_torsional=con.mu_torsional,
-        mu_rolling=con.mu_rolling,
-        gap=con.contact_gap,
-        is_visible=visible,
-    )
+def _shape_cfg(
+    cfg: Config, mu: float, density: float = 0.0, visible: bool = True, kind: str = "rigid"
+) -> newton.ModelBuilder.ShapeConfig:
+    return contact_shape_cfg(cfg, kind, mu, density=density, visible=visible)
 
 
 def _box_inertia(mass: float, hx: float, hy: float, hz: float) -> wp.mat33:
@@ -138,7 +132,7 @@ def add_finger(builder: newton.ModelBuilder, body: int, xform: wp.transform, cfg
     """
     fc = cfg.finger
     shape_cfg = _shape_cfg(cfg, fc.mu, density=fc.density)
-    attrs = material_attributes(cfg.contact.rigid_solref, cfg.contact.rigid_solimp, cfg.contact.condim)
+    attrs = contact_attributes(cfg, "rigid")
     hw = 0.5 * fc.width
     t = fc.beam_thickness
     shapes = []
@@ -187,7 +181,7 @@ def add_finger(builder: newton.ModelBuilder, body: int, xform: wp.transform, cfg
 def _add_table(builder: newton.ModelBuilder, cfg: Config) -> None:
     tc = cfg.table
     shape_cfg = _shape_cfg(cfg, tc.mu)
-    attrs = material_attributes(cfg.contact.rigid_solref, cfg.contact.rigid_solimp, cfg.contact.condim)
+    attrs = contact_attributes(cfg, "rigid")
     builder.add_shape_box(
         -1,
         xform=wp.transform((0.0, 0.0, tc.height - 0.5 * tc.top_thickness), wp.quat_identity()),
@@ -355,10 +349,10 @@ def _add_peg(builder: newton.ModelBuilder, cfg: Config, position: tuple[float, f
         hx=hx,
         hy=hy,
         hz=hz,
-        cfg=_shape_cfg(cfg, cfg.contact.mu_part),
+        cfg=_shape_cfg(cfg, cfg.contact.mu_part, kind="part"),
         color=pc.peg_color,
         label="peg/box",
-        custom_attributes=material_attributes(cfg.contact.part_solref, cfg.contact.part_solimp, cfg.contact.condim),
+        custom_attributes=contact_attributes(cfg, "part"),
     )
     return body
 
@@ -386,10 +380,10 @@ def _add_hex(builder: newton.ModelBuilder, cfg: Config, position: tuple[float, f
             hx=0.5 * side,
             hy=0.5 * flat,
             hz=hz,
-            cfg=_shape_cfg(cfg, cfg.contact.mu_part),
+            cfg=_shape_cfg(cfg, cfg.contact.mu_part, kind="part"),
             color=pc.hex_color,
             label=f"hex/box_{i}",
-            custom_attributes=material_attributes(cfg.contact.part_solref, cfg.contact.part_solimp, cfg.contact.condim),
+            custom_attributes=contact_attributes(cfg, "part"),
         )
     return body
 
@@ -402,8 +396,8 @@ def _add_fixture(
     hole, outer, height = pc.hole_size, pc.fixture_outer, pc.fixture_height
     wall = 0.5 * (outer - hole)
     z = cfg.table.height + 0.5 * height
-    shape_cfg = _shape_cfg(cfg, cfg.contact.mu_part)
-    attrs = material_attributes(cfg.contact.part_solref, cfg.contact.part_solimp, cfg.contact.condim)
+    shape_cfg = _shape_cfg(cfg, cfg.contact.mu_part, kind="part")
+    attrs = contact_attributes(cfg, "part")
     walls = {
         "xp": ((0.5 * (hole + wall), 0.0), (0.5 * wall, 0.5 * outer)),
         "xn": ((-0.5 * (hole + wall), 0.0), (0.5 * wall, 0.5 * outer)),
@@ -538,6 +532,7 @@ def build_bench(
     box_half: tuple[float, float, float] = (0.015, 0.015, 0.010),
     box_weight: float = 5.0,
     box_yaw: float = 0.05,
+    box_offset: tuple[float, float] = (0.0, 0.0),
     sphere_radius: float = 0.0015,
     sphere_travel: float = 0.001,
     sphere_mass: float = 1.0,
@@ -554,6 +549,7 @@ def build_bench(
         box_yaw: Yaw of the box about the pad normal [rad]. A small non-zero value avoids the
             exactly symmetric placement for which MuJoCo Warp's box-box routine returns a single
             contact on some taxels (see ``notes/boxbox_symmetric_tie.md``).
+        box_offset: Position of the box centre in the pad plane [m] (world x, y).
         sphere_radius: Radius of the poke spheres [m] (a 3 mm sphere).
         sphere_travel: Upward travel of each poke sphere above the skin [m].
         sphere_mass: Mass of each poke probe [kg]. MuJoCo's contact softness scales with the inverse
@@ -574,12 +570,12 @@ def build_bench(
     pad = add_pad(builder, -1, wp.transform_multiply(finger_xform, pad_f), cfg, "xela0", sensing=True)
 
     scene = Scene(cfg=cfg, model=None, kind="bench", pads=[pad], pad_centre=(0.0, 0.0, BENCH_HEIGHT))
-    part_attrs = material_attributes(cfg.contact.part_solref, cfg.contact.part_solimp, cfg.contact.condim)
+    part_attrs = contact_attributes(cfg, "part")
     if probe == "box":
         mass = box_weight / gravity
         scene.probe_body = builder.add_body(
             xform=wp.transform(
-                (0.0, 0.0, BENCH_HEIGHT + box_half[2] + 1.0e-4),
+                (box_offset[0], box_offset[1], BENCH_HEIGHT + box_half[2] + 1.0e-4),
                 wp.quat_from_axis_angle(wp.vec3(0.0, 0.0, 1.0), box_yaw),
             ),
             mass=mass,
@@ -592,7 +588,7 @@ def build_bench(
             hx=box_half[0],
             hy=box_half[1],
             hz=box_half[2],
-            cfg=_shape_cfg(cfg, cfg.contact.mu_part),
+            cfg=_shape_cfg(cfg, cfg.contact.mu_part, kind="part"),
             color=cfg.parts.peg_color,
             label="press_box/box",
             custom_attributes=part_attrs,
@@ -625,7 +621,7 @@ def build_bench(
                 builder.add_shape_sphere(
                     link,
                     radius=sphere_radius,
-                    cfg=_shape_cfg(cfg, cfg.contact.mu_part),
+                    cfg=_shape_cfg(cfg, cfg.contact.mu_part, kind="part"),
                     color=cfg.parts.peg_color,
                     label=f"probe_{row}_{col}/sphere",
                     custom_attributes=part_attrs,

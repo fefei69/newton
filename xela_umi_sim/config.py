@@ -244,8 +244,50 @@ class ContactCfg:
     mu_rolling: float = 0.0001
     condim: int = 3
 
-    use_mujoco_contacts: bool = True
-    """True: MuJoCo collision detection (Phases 1-6). False: Newton's pipeline (Phase 7)."""
+    model: str = "mujoco"
+    """Contact model.
+
+    * ``"mujoco"`` (default, the validated one): MuJoCo detects the contacts and every material pins
+      the raw ``solref``/``solimp`` values above.
+    * ``"newton"``: Newton's collision pipeline. Stiffness is given in N/m per contact point and the
+      solver compensates for the masses behind the contact; friction has its own gain.
+    * ``"hydroelastic"``: as ``"newton"``, plus pressure-field contact between the skin and the parts.
+      Needs CUDA. Experimental.
+
+    The two Newton modes are a contact study (``contact_study.py``); the demo and the tests were
+    tuned and validated with ``"mujoco"`` only.
+    """
+
+    # --- Newton contact modes: gains per contact point, in force units.
+    skin_ke: float = 160.0
+    """Skin stiffness per contact point [N/m]. A flat part makes about four contact points per taxel."""
+    skin_kd: float = 2.5
+    """Skin damping per contact point [N*s/m]."""
+    skin_kf: float = 1.0e4
+    """Skin friction gain per contact point [N*s/m]: below the friction limit the contact creeps at force / kf."""
+    stiff_ke: float = 2.0e4
+    """Stiffness per contact point of everything that is not skin [N/m]."""
+    stiff_kd: float = 80.0
+    stiff_kf: float = 1.0e4
+    force_impedance: float = 0.95
+    """Constant MuJoCo impedance of the Newton modes; a constant keeps force against depth linear."""
+
+    # --- hydroelastic mode
+    skin_kh: float = 3.0e7
+    """Skin pressure per metre of depth [N/m^3]."""
+    part_kh: float = 1.0e10
+    """Pressure per metre of depth of the parts [N/m^3]; far stiffer than the skin, so the skin does the yielding."""
+    sdf_max_resolution: int = 64
+    """Cells along the longest edge of each shape's distance field."""
+    sdf_band: float = 0.004
+    """Half-width of the band around each surface in which the distance field is stored [m]."""
+    hydro_anchor_contact: bool = True
+    """Add a contact at the centre of pressure of each patch, which keeps the patch's moment."""
+
+    @property
+    def use_mujoco_contacts(self) -> bool:
+        """Whether MuJoCo (True) or Newton's pipeline (False) detects the contacts."""
+        return self.model == "mujoco"
 
 
 @dataclass
@@ -468,6 +510,8 @@ class Config:
 
     def validate(self) -> None:
         """Check the settings that the output contract depends on."""
+        if self.contact.model not in ("mujoco", "newton", "hydroelastic"):
+            raise ValueError(f"unknown contact model {self.contact.model!r}")
         if self.sensor.n_sensors not in (1, 2):
             raise ValueError(f"n_sensors must be 1 or 2, got {self.sensor.n_sensors}")
         if self.sensor.sensing_finger not in ("left", "right"):

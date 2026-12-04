@@ -31,6 +31,9 @@ N_TAXELS = 16
 GRID = 4
 SOLREF_MODE_RAW = 1
 """Value of the ``mujoco:solref_mode`` shape attribute that makes SolverMuJoCo use ``mujoco:solref`` verbatim."""
+SOLREF_MODE_FORCE_SPACE = 0
+"""Value of ``mujoco:solref_mode`` that makes SolverMuJoCo treat the shape's ``ke``/``kd`` as N/m and N*s/m
+per contact point (Newton contacts only; both shapes of a pair must use it)."""
 
 
 @dataclass
@@ -59,6 +62,62 @@ def material_attributes(solref: tuple[float, float], solimp: tuple[float, ...], 
     }
 
 
+def contact_attributes(cfg: Config, kind: str) -> dict:
+    """Per-shape MuJoCo attributes of one material for the configured contact model.
+
+    Args:
+        cfg: Package configuration.
+        kind: ``"skin"``, ``"part"`` or ``"rigid"``.
+    """
+    con = cfg.contact
+    if con.model == "mujoco":
+        solref, solimp = getattr(con, f"{kind}_solref"), getattr(con, f"{kind}_solimp")
+        return material_attributes(solref, solimp, con.condim)
+    d = float(con.force_impedance)
+    return {
+        "mujoco:solref_mode": SOLREF_MODE_FORCE_SPACE,
+        "mujoco:geom_solimp": (d, d, 0.001, 0.5, 2.0),
+        "mujoco:condim": int(con.condim),
+        # the skin decides the gains and the friction of every contact it takes part in
+        "mujoco:geom_priority": 1 if kind == "skin" else 0,
+    }
+
+
+def contact_shape_cfg(
+    cfg: Config, kind: str, mu: float, density: float = 0.0, visible: bool = True
+) -> newton.ModelBuilder.ShapeConfig:
+    """Shape configuration of one material for the configured contact model.
+
+    Args:
+        cfg: Package configuration.
+        kind: ``"skin"``, ``"part"`` or ``"rigid"``.
+        mu: Sliding friction coefficient.
+        density: Density [kg/m^3]; 0 for shapes whose body has an explicit mass.
+        visible: Whether the shape is drawn.
+    """
+    con = cfg.contact
+    shape_cfg = newton.ModelBuilder.ShapeConfig(
+        density=density,
+        mu=mu,
+        mu_torsional=con.mu_torsional,
+        mu_rolling=con.mu_rolling,
+        gap=con.contact_gap,
+        is_visible=visible,
+    )
+    if con.model == "mujoco":
+        return shape_cfg
+    soft = kind == "skin"
+    shape_cfg.ke = con.skin_ke if soft else con.stiff_ke
+    shape_cfg.kd = con.skin_kd if soft else con.stiff_kd
+    shape_cfg.kf = con.skin_kf if soft else con.stiff_kf
+    if con.model == "hydroelastic" and kind in ("skin", "part"):
+        shape_cfg.is_hydroelastic = True
+        shape_cfg.kh = con.skin_kh if soft else con.part_kh
+        shape_cfg.sdf_max_resolution = con.sdf_max_resolution
+        shape_cfg.sdf_narrow_band_range = (-con.sdf_band, con.sdf_band)
+    return shape_cfg
+
+
 def add_pad(
     builder: newton.ModelBuilder,
     body: int,
@@ -81,20 +140,8 @@ def add_pad(
         Handle with the shape indices and the sensor frame.
     """
     pad, con = cfg.pad, cfg.contact
-    plate_cfg = newton.ModelBuilder.ShapeConfig(
-        density=pad.density,
-        mu=cfg.finger.mu,
-        mu_torsional=con.mu_torsional,
-        mu_rolling=con.mu_rolling,
-        gap=con.contact_gap,
-    )
-    skin_cfg = newton.ModelBuilder.ShapeConfig(
-        density=pad.density,
-        mu=con.mu_skin,
-        mu_torsional=con.mu_torsional,
-        mu_rolling=con.mu_rolling,
-        gap=con.contact_gap,
-    )
+    plate_cfg = contact_shape_cfg(cfg, "rigid", cfg.finger.mu, density=pad.density)
+    skin_cfg = contact_shape_cfg(cfg, "skin", con.mu_skin, density=pad.density)
     handle = PadHandle(name=name, body=body, xform=xform, sensing=sensing)
 
     plate_local = wp.transform((0.0, 0.0, -(pad.taxel_thickness + 0.5 * pad.plate_thickness)), wp.quat_identity())
@@ -107,7 +154,7 @@ def add_pad(
         cfg=plate_cfg,
         color=pad.plate_color,
         label=f"{name}/plate",
-        custom_attributes=material_attributes(con.rigid_solref, con.rigid_solimp, con.condim),
+        custom_attributes=contact_attributes(cfg, "rigid"),
     )
 
     centres = pad.taxel_centres
@@ -124,7 +171,7 @@ def add_pad(
                 cfg=skin_cfg,
                 color=pad.taxel_color if sensing else pad.passive_taxel_color,
                 label=f"{name}/taxel_{row}_{col}",
-                custom_attributes=material_attributes(con.skin_solref, con.skin_solimp, con.condim),
+                custom_attributes=contact_attributes(cfg, "skin"),
             )
             handle.taxel_shapes.append(shape)
     return handle

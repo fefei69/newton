@@ -52,6 +52,16 @@ class Sim:
             self.pipeline = newton.CollisionPipeline(
                 model, rigid_contact_max=self.solver.get_max_contact_count(), soft_contact_max=0
             )
+        elif con.model == "hydroelastic":
+            from newton.geometry import HydroelasticSDF  # noqa: PLC0415
+
+            self.pipeline = newton.CollisionPipeline(
+                model,
+                soft_contact_max=0,
+                reduce_contacts=True,
+                broad_phase="explicit",
+                sdf_hydroelastic_config=HydroelasticSDF.Config(anchor_contact=con.hydro_anchor_contact),
+            )
         else:
             self.pipeline = newton.CollisionPipeline(model, soft_contact_max=0)
         self.contacts = self.pipeline.contacts()
