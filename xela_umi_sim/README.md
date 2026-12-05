@@ -13,7 +13,8 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
   without it.
 - **A second task threads an M16 nut onto a bolt with real thread geometry** and stops by touch; see
   [Nut-threading task](#nut-threading-task). It needs CUDA and a contact model other than the validated default.
-- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02; all 24 tests last passed there on 2026-12-04). The demo inserts
+- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02; all 24 tests last passed there on 2026-12-04,
+  before the stand-in's success rule and two test assertions were changed). The demo inserts
   the peg and the tactile stop fires at 11.79 s, as on the CPU. CUDA runs are not bit-for-bit repeatable, so
   T9 uses a statistical check there; see [Validation results](#validation-results).
 - **Three render routes work.** The CPU node this was built on has no GPU and no EGL, so `outputs/demo.mp4` there
@@ -111,20 +112,25 @@ normal force does not change until the grip slips, at about 0.25 N m with a 10 N
 **Result with real threads** (one run on an NVIDIA L40S; the run in the video):
 
 - The landing is felt after 5.9 mm of lowering.
-- The nut runs down at 2 mm per turn, the M16 pitch, once it has engaged in the first stroke.
+- Once it has engaged in the first stroke, the nut runs down at about 1.9 mm per turn in the second (the M16
+  pitch is 2 mm; the probe without the robot gives 2.0).
 - The stop fires in the third stroke, after 803 deg of tool rotation: the shear across the finger reaches
   about -7 N, against -0.4 to -0.8 N while the nut is running.
 - The nut ends 0.01 mm from the seat, upright, and neither turns nor moves after it is released.
 - 24 s of simulated time take about 135 s; no contact was dropped by the solver.
 
 **Touch against a fixed turn count.** The collar under the nut sets where it goes tight. The count of 800 deg
-is what the touch-stopped run needed at 35 mm:
+is what the touch-stopped run needed at 35 mm. Only the stop differs: the fixed-count runs still use touch for
+the landing and for following the thread.
 
 | Collar height | Stopped by touch | Stopped after 800 deg |
 |---|---|---|
 | 33 mm | seated, after 1162 deg; peak shear 5.5 N | **loose: 1.8 mm above the seat**; peak shear 1.9 N |
 | 35 mm | seated, after 803 deg; peak shear 7 to 8 N | seated; peak shear 8.0 N |
 | 37 mm | seated, after 444 deg; peak shear 9.4 N | seated, then **driven on: peak shear 29 N**, the tool turning about 300 deg further than the nut |
+
+The touch stop overshoots its 4 N threshold, by an amount that depends on where in the stroke the seat is met.
+At 37 mm the peak was 9.4 N, within 6 % of the 10 N at which the pad slips on the flat.
 
 **How the thread is simulated.** Thread geometry is NVIDIA's Factory M16 nut and bolt (IsaacGymEnvs, BSD
 3-Clause), downloaded at run time as Newton's `nut_bolt_sdf` example does, not copied into this repository.
@@ -154,10 +160,10 @@ Thread probes without the robot, the nut held upright and turned at 1 turn per s
 - **Stand-in.** `--thread none` replaces the bolt by a plain post and the seat by a spring. It exists to develop
   and test the motion on a CPU; it says nothing about threads, and nothing holds that nut on its post after the
   final release.
-- **One flagged reading.** When the fingers open, the readout's check for pulling forces fires for a single
-  sample (about -1 N with real threads on CUDA, -5.5 N with the stand-in on the CPU). The output clips it to
-  zero, as the contract says. The cause is not understood; the peg demo with the default contact model never
-  shows it.
+- **Flagged readings.** With the stand-in on the CPU, the readout's check for pulling forces fires for one
+  sample (-5.5 N) at the moment the fingers open after the first stroke. The CUDA test run logged two such
+  messages (-0.003 N and -1.0 N) that were not traced to a test; that run also covered the peg tests and the
+  stand-in. The output clips these to zero, as the contract says. The cause is not understood.
 
 ## Versions
 
