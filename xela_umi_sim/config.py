@@ -466,7 +466,9 @@ class NutCfg:
     seat_height: float = 0.035
     """Top of the collar above the bolt's base [m]: where the nut lands and goes tight."""
     collar_inner: float = 0.0095
-    collar_wall: float = 0.004
+    collar_wall: float = 0.002
+    """The collar reaches 11.5 mm from the bolt axis, inside the 12 mm at which the pads grip the flats, so the
+    fingertips pass beside it when the nut seats (with 4 mm they landed on it and the tool could not follow)."""
 
     grasp_above_bottom: float = 0.0123
     """Pad centre above the nut's lower face in the grasp [m]: keeps the fingertips above that face."""
@@ -519,7 +521,7 @@ class NutCfg:
     """MuJoCo ``impratio`` while torquing. At the task's 10 the soft friction model lets the pads creep about
     2 deg/s on the flats under a 0.3 N m twist, so a large shear cannot be held; at 100, about 0.3 deg/s.
     Using 100 for the whole task instead made the arm-held nut jam near the seat."""
-    torque_relax_time: float = 0.5
+    torque_relax_time: float = 0.8
     """Time to bring the shear and the grip force back down before letting go [s]."""
     blind_turn_deg: float = 800.0
     """Tool rotation of the comparison case [deg]."""

@@ -224,6 +224,9 @@ class NutController:
         nc = self.nc
         feed = nc.feed_gain * (nc.push_target - self.axial_push())
         self.pos[2] -= float(np.clip(feed, -nc.feed_max, nc.feed_max)) * self.dt
+        # if the tool is blocked, do not let the command run away from where the tool actually is
+        tcp, _ = self.tcp_pose()
+        self.pos[2] = float(np.clip(self.pos[2], tcp[2] - 1.0e-3, tcp[2] + 1.0e-3))
 
     def _torque_step(self, t: float) -> None:
         """Torque the seated nut: squeeze, turn on to the target shear, hold it, ease off."""
