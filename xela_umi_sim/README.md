@@ -95,8 +95,9 @@ It writes `outputs/nut_demo.mp4`, `outputs/nut_demo_log.npz` and `outputs/nut_de
 
 **The sequence.** Pick the nut from a stand, carry it over the bolt, lower it until it lands, then turn it
 300 deg per grasp: turn, let go, turn back, grasp again (the wrist turns +-180 deg, and 300 deg is a multiple of
-60 deg, so the flats line up again). When the nut is tight, torque it: squeeze to 35 N, turn on until the shear
-across the finger reaches 15 N, hold that for 1 s, ease off. Then let go and retreat.
+60 deg, so the flats line up again). When the nut is tight, ease off and let go, turn back, grasp again, and
+torque it: squeeze to 35 N, turn on until the shear across the finger reaches 15 N, hold that for 1 s, ease the
+shear off, relax the grip. Then let go and retreat.
 
 **Where the pad decides** (sensing pad only, `nut_task.py`):
 
@@ -112,40 +113,66 @@ With the pads on two opposite flats, a torque about the bolt axis is carried by 
 measured on the CPU with a known torque on a hex part, that shear accounts for 94 % of the torque and the
 normal force does not change until the grip slips, at about 0.25 N m with a 10 N grip.
 
-**Result with real threads** (one run on an NVIDIA L40S; the run in the video):
+**Result with real threads** (NVIDIA L40S; the run in the video, `outputs/nut_demo.mp4`):
 
-- The landing is felt after 5.9 mm of lowering.
-- Once it has engaged in the first stroke, the nut runs down at about 1.9 mm per turn in the second (the M16
-  pitch is 2 mm; the probe without the robot gives 2.0).
-- The stop fires in the third stroke, after 803 deg of tool rotation: the shear across the finger reaches
-  about -7 N, against -0.4 to -0.8 N while the nut is running.
-- The nut ends 0.01 mm from the seat, upright, and neither turns nor moves after it is released.
-- 24 s of simulated time take about 135 s; no contact was dropped by the solver.
+- The landing is felt after 5.7 mm of lowering.
+- Once it has engaged in the first stroke, the nut runs down at about 1.9 mm per turn (the M16 pitch is 2 mm; the
+  probe without the robot gives 2.0).
+- The tight signal fires in the third stroke, after 803 deg of tool rotation, at -6.3 N of shear across the
+  finger, against -0.4 to -0.8 N while the nut is running.
+- Torque: after a fresh grasp the shear is brought up to the target and held for 1.0 s at a mean of 15.3 N
+  (13.6 to 17.5 N), with a 28 N grip. The nut turns another 10 deg during the hold, with the tool (no slip).
+- The nut ends 0.14 mm below the nominal seat (pressed into the soft washer), upright, and neither turns nor
+  moves after it is released.
+- 31 s of simulated time take about 4.5 min with the video; no contact was dropped by the solver.
 
-**Touch against a fixed turn count.** The collar under the nut sets where it goes tight. The count of 800 deg
-is what the touch-stopped run needed at 35 mm. Only the stop differs: the fixed-count runs still use touch for
-the landing and for following the thread.
+Development runs with the same friction switch but earlier versions of the torque phase: four held 14.2, 14.9,
+15.0 and 17.0 N on average; two ran out of wrist travel and averaged 8.4 and 10.6 N (which led to the fresh
+grasp); one stopped on a false tight signal with the fingertips on the old square collar and averaged 3.6 N
+(which led to the round washer).
 
-| Collar height | Stopped by touch | Stopped after 800 deg |
+**Touch against a fixed turn count** (round washer; the torque phase does not change anything before the tight
+signal). The washer under the nut sets where it goes tight. The count of 800 deg is what the touch-stopped run
+needs at 35 mm. Only the stop differs: the fixed-count runs still use touch for the landing and for following
+the thread.
+
+| Seat height | Stopped by touch | Stopped after 800 deg |
 |---|---|---|
-| 33 mm | seated, after 1162 deg; peak shear 5.5 N | **loose: 1.8 mm above the seat**; peak shear 1.9 N |
-| 35 mm | seated, after 803 deg; peak shear 7 to 8 N | seated; peak shear 8.0 N |
-| 37 mm | seated, after 444 deg; peak shear 9.4 N | seated, then **driven on: peak shear 29 N**, the tool turning about 300 deg further than the nut |
+| 33 mm | seated, after 1163 deg; shear at the stop 4.9 N | **loose: 1.75 mm above the seat**; peak shear 0.7 N |
+| 35 mm | seated, after 803 deg; 6.3 N | seated; peak shear 4.0 N |
+| 37 mm | seated, after 437 deg; 4.8 N | seated, then **driven on: peak shear 22 N**, the tool turning about 440 deg further than the nut |
 
-The touch stop overshoots its 4 N threshold, by an amount that depends on where in the stroke the seat is met.
-At 37 mm the peak was 9.4 N, within 6 % of the 10 N at which the pad slips on the flat.
+**Torquing the nut.** The tight signal only says the nut has met resistance. To show a sustained reading, the task then torques the nut:
+
+- **Fresh grasp.** It eases the shear off, lets go, turns back and grasps again, so the whole 300 deg stroke is
+  available. After the tight signal the seated nut can still turn 10 to 60 deg before the shear reaches the
+  target, because the thread contacts are soft; one run ran out of wrist travel when it torqued straight away.
+- **Squeeze first.** The grip rises to 35 N while the shear is held at zero, so the pads cannot slip when it
+  rises. The gripper's position gain is doubled for this task; with the default it cannot squeeze past about
+  22 N.
+- **Servo on the pad.** The tool turns at a rate set by the shear error (proportional plus integral), up to
+  0.3 rad/s, until three samples read at least 13.5 N, then holds 15 N for 1 s.
+- **Ease off in two steps.** Shear to zero at full grip, then the grip back to 10 N. Lowering both together let
+  the pads slip with torque stored in the wrist, and the shear swung by 14 N.
+- **Stiffer friction while torquing.** MuJoCo's `impratio` is raised from 10 to 100 for this phase only
+  (`Sim.set_impratio`, which uses a private SolverMuJoCo method). At 10 the soft friction model lets the pads
+  creep about 2 deg/s on the flats under a 0.3 N m twist, and the sensing pad's shear stops rising near 4.5 N;
+  at 100 the creep is about 0.3 deg/s. Using 100 for the whole task made the arm-held nut jam near the seat.
+
+The arm's velocity feedforward is smoothed in this phase: when the tool stopped turning it dropped to zero at
+once and snapped the wrist back by about a degree, which reversed the shear.
 
 **How the thread is simulated.** Thread geometry is NVIDIA's Factory M16 nut and bolt (IsaacGymEnvs, BSD
 3-Clause), downloaded at run time as Newton's `nut_bolt_sdf` example does, not copied into this repository.
 Contact between them uses mesh distance fields, which need CUDA, and Newton's own contact detection, so the
 task runs with `contact.model = "newton"` and not with the validated default. The nut is one body with two
 sets of collision shapes: a solid hexagonal prism for the pads and the stand, and the thread mesh for the bolt
-and the collar. A shape-pair filter keeps the two apart (`nut_scene.py`).
+and the washer. A shape-pair filter keeps the two apart (`nut_scene.py`).
 
 Thread probes without the robot, the nut held upright and turned at 1 turn per second:
 
 - Friction 0.05, 0.1 and 0.2: the nut engages within the first half turn, then advances 2.0 mm per turn, stops
-  at the collar and stays there when let go.
+  at the seat and stays there when let go (these probes used an earlier square collar).
 - Friction 0.01, as in Newton's example: the nut runs down on its own. The task uses 0.15.
 - Placed 0.5 mm or 1 mm off the axis, or tilted by 2 deg: it still threads on.
 - A bare torque on a free nut does not work: it flings the 33 g nut off the bolt. It has to be guided.
@@ -157,9 +184,14 @@ Thread probes without the robot, the nut held upright and turned at 1 turn per s
 - **Scripted, not learned.**
 - **Contact model.** `"newton"` with skin gains chosen for this task (`nut_config()`): the pad indents about 0.2 mm in
   the 10 N grasp. Rigid gains had to be lowered for the 33 g nut, which jittered on its stand with the defaults.
+  The gripper's position gain is doubled, and `impratio` is switched to 100 while torquing (see above): both are
+  numerical choices made to get a large, steady reading, not measured properties of the hardware.
+- **Soft seat.** The thread and washer contacts are MuJoCo soft contacts limited by the 1 ms step, so a seated
+  nut keeps turning about 10 deg/s under 0.4 N m. A real nut would stop within a few degrees.
 - **Thread.** Loose-fit meshes, friction 0.15, no preload model beyond contact stiffness: "tight" is the nut
-  meeting the collar, not a torque specification.
-- **Evidence.** One GPU, one day. The comparison is one run per cell.
+  meeting the washer, and 15 N of shear (about 0.4 N m) is a display target, not a torque specification.
+- **Evidence.** One GPU. The comparison is one run per cell. The final torque phase was run once with real threads
+  (the video); the earlier versions are listed above.
 - **Stand-in.** `--thread none` replaces the bolt by a plain post and the seat by a spring. It exists to develop
   and test the motion on a CPU; it says nothing about threads, and nothing holds that nut on its post after the
   final release.
