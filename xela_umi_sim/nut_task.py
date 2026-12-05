@@ -420,6 +420,15 @@ def nut_config() -> Config:
     con.stiff_kd = 20.0
     con.nconmax = 1500
     con.njmax = 6000
+    # video: the close-up turns with the tool, so it keeps looking between the fingers at the nut
+    vc = cfg.video
+    vc.camera_pos_offset = (0.86, -0.52, 0.46)
+    vc.camera_target_offset = (0.18, 0.0, 0.15)
+    vc.inset_eye_offset = (0.20, 0.0, 0.05)
+    vc.inset_follow_yaw = True
+    vc.inset_fov_deg = 16.0
+    vc.shear_scale = 0.5
+    vc.plot_shear_max = 10.0
     return cfg
 
 

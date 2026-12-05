@@ -8,6 +8,7 @@ one episode, so the two halves always show the same simulation time.
 from __future__ import annotations
 
 import logging
+import math
 import time
 from pathlib import Path
 
@@ -104,7 +105,13 @@ def render_video(episode, path: Path, scale: float = 1.0, max_frames: int | None
         state.body_q.assign(body_q)
         ee = body_q[scene.ee_body]
         tcp = ee[:3] + quat_to_matrix(ee[3:7]) @ tcp_offset
-        return renderer.render(state, tcp + np.array(vc.inset_eye_offset), tcp, vc.inset_fov_deg, inset_px, inset_px)
+        offset = np.array(vc.inset_eye_offset)
+        if vc.inset_follow_yaw:
+            closing = quat_to_matrix(ee[3:7])[:, 1]  # the gripper's closing axis: world +y when the tool is not turned
+            yaw = math.atan2(-closing[0], closing[1])
+            c, s = math.cos(yaw), math.sin(yaw)
+            offset = np.array([c * offset[0] - s * offset[1], s * offset[0] + c * offset[1], offset[2]])
+        return renderer.render(state, tcp + offset, tcp, vc.inset_fov_deg, inset_px, inset_px)
 
     try:
         # The path tracer accumulates over time, so it must not switch cameras on every frame:

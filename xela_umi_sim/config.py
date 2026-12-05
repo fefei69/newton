@@ -528,6 +528,9 @@ class VideoCfg:
     inset_size: int = 300
     inset_fov_deg: float = 22.0
     inset_eye_offset: tuple[float, float, float] = (0.22, 0.0, 0.03)
+    inset_follow_yaw: bool = False
+    """Turn the close-up camera with the tool about the vertical, so that it keeps looking between the
+    fingers when the tool yaws (nut task)."""
     """Position of the close-up camera relative to the tool centre point [m]; it looks at the
     tool centre point from the far side of the gripper, so both fingertips and the part are visible."""
     normal_scale: float = 3.0
