@@ -253,7 +253,7 @@ class NutController:
                 np.clip(tq["integral"] + error * self.dt, -nc.torque_integral_max, nc.torque_integral_max)
             )
             rate = nc.torque_gain * error + nc.torque_ki * tq["integral"]
-            tq["above"] = tq.get("above", 0) + 1 if mag >= 0.95 * nc.torque_target_shear else 0
+            tq["above"] = tq.get("above", 0) + 1 if mag >= 0.9 * nc.torque_target_shear else 0
             if tq["step"] == "wind" and (tq["above"] >= 3 or in_step >= nc.torque_wind_timeout):
                 body_q = self.sim.body_q()
                 tq.update(step="hold", step_start=t, hold_start=t, reached=tq["above"] >= 3)

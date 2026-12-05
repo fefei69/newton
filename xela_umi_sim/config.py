@@ -509,9 +509,10 @@ class NutCfg:
     torque_gain: float = 0.03
     """Tool turning speed per newton of shear error while torquing [rad/(s*N)]."""
     torque_max_rate: float = 0.3
-    torque_ki: float = 0.15
-    """Integral gain of the shear servo [rad/(s*N*s)]: the seated nut still settles a few degrees per second
-    under load, which a proportional servo alone follows only with a lasting shortfall."""
+    torque_ki: float = 0.05
+    """Integral gain of the shear servo [rad/(s*N*s)]: the seated nut still settles about 10 deg/s under load,
+    which a proportional servo alone follows only with a lasting shortfall. At 0.15 the wind-up drove the nut
+    54 deg further into its seat before the shear built (one GPU run); at 0.05, 9 to 14 deg."""
     torque_integral_max: float = 4.0
     """Limit of the servo's integral term [N*s]."""
     """Fastest tool turning while torquing [rad/s]."""
