@@ -244,9 +244,14 @@ class NutController:
             if s >= 1.0:
                 tq["step"], tq["step_start"] = "wind", t
                 tq["yaw_wind_start"] = self.yaw
+                tq["integral"] = 0.0
         elif tq["step"] in ("wind", "hold"):
             self._grip(nc.torque_grip_force)
-            rate = nc.torque_gain * (nc.torque_target_shear - mag)
+            error = nc.torque_target_shear - mag
+            tq["integral"] = float(
+                np.clip(tq["integral"] + error * self.dt, -nc.torque_integral_max, nc.torque_integral_max)
+            )
+            rate = nc.torque_gain * error + nc.torque_ki * tq["integral"]
             if tq["step"] == "wind" and (mag >= 0.95 * nc.torque_target_shear or in_step >= nc.torque_wind_timeout):
                 body_q = self.sim.body_q()
                 tq.update(step="hold", step_start=t, hold_start=t, reached=mag >= 0.95 * nc.torque_target_shear)
@@ -259,9 +264,16 @@ class NutController:
                 if in_step >= nc.torque_hold:
                     self._finish_torque(t)
         elif tq["step"] == "relax":
+            # first take the shear off at full grip, so the pads cannot slip while torque is still stored
             s = min(1.0, in_step / nc.torque_relax_time)
-            self._grip(nc.torque_grip_force + s * (gc.grip_force - nc.torque_grip_force))
+            self._grip(nc.torque_grip_force)
             rate = nc.torque_gain * ((1.0 - s) * nc.torque_target_shear - mag)
+            if s >= 1.0:
+                tq["step"], tq["step_start"] = "ungrip", t
+        elif tq["step"] == "ungrip":
+            s = min(1.0, in_step / nc.torque_ungrip_time)
+            self._grip(nc.torque_grip_force + s * (gc.grip_force - nc.torque_grip_force))
+            rate = nc.torque_gain * (0.0 - mag)
             if s >= 1.0:
                 self.sim.set_impratio(self.cfg.contact.impratio)
                 self._next("tight", self.torque_result["reached"], self.torque_result["detail"])

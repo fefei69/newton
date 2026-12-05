@@ -509,6 +509,11 @@ class NutCfg:
     torque_gain: float = 0.03
     """Tool turning speed per newton of shear error while torquing [rad/(s*N)]."""
     torque_max_rate: float = 0.3
+    torque_ki: float = 0.05
+    """Integral gain of the shear servo [rad/(s*N*s)]: the seated nut still settles a few degrees per second
+    under load, which a proportional servo alone follows only with a lasting shortfall."""
+    torque_integral_max: float = 4.0
+    """Limit of the servo's integral term [N*s]."""
     """Fastest tool turning while torquing [rad/s]."""
     torque_squeeze_time: float = 0.4
     """Time to raise the grip force to ``torque_grip_force`` before turning on [s]."""
@@ -521,7 +526,10 @@ class NutCfg:
     """MuJoCo ``impratio`` while torquing. At the task's 10 the soft friction model lets the pads creep about
     2 deg/s on the flats under a 0.3 N m twist, so a large shear cannot be held; at 100, about 0.3 deg/s.
     Using 100 for the whole task instead made the arm-held nut jam near the seat."""
-    torque_relax_time: float = 0.8
+    torque_relax_time: float = 0.6
+    """Time to bring the shear back to zero at full grip before letting go [s]."""
+    torque_ungrip_time: float = 0.3
+    """Time to bring the grip back to ``gripper.grip_force`` after the shear is off [s]."""
     """Time to bring the shear and the grip force back down before letting go [s]."""
     blind_turn_deg: float = 800.0
     """Tool rotation of the comparison case [deg]."""
