@@ -465,10 +465,10 @@ class NutCfg:
     bolt_radius: float = 0.008
     seat_height: float = 0.035
     """Top of the collar above the bolt's base [m]: where the nut lands and goes tight."""
-    collar_inner: float = 0.0095
-    collar_wall: float = 0.002
-    """The collar reaches 11.5 mm from the bolt axis, inside the 12 mm at which the pads grip the flats, so the
-    fingertips pass beside it when the nut seats (with 4 mm they landed on it and the tool could not follow)."""
+    collar_radius: float = 0.0115
+    """Radius of the round washer the nut seats on [m]: inside the 12 mm at which the pads grip the flats, so the
+    fingertips, which reach about 0.4 mm below the nut, pass beside it. A square ring reaching 13.5 mm put the
+    fingertips on it, the tool could not follow the nut down, and the tight signal fired 0.4 mm early."""
 
     grasp_above_bottom: float = 0.0123
     """Pad centre above the nut's lower face in the grasp [m]: keeps the fingertips above that face."""

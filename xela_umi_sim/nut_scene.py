@@ -175,27 +175,21 @@ def build_nut_scene(cfg: Config) -> NutScene:
             )
         )
         collar_top = nc.seat_height - 0.004  # below the post's top, so it is only there to be seen
-    inner, wall = nc.collar_inner, nc.collar_wall
-    centre = inner + 0.5 * wall
+    # round washer under the nut: the pads grip 12 mm from the axis, so anything wider, or square (a square
+    # ring's corners reach out 1.4 times further), puts it under the fingertips
     zc = table_z + 0.5 * (nc.bolt_head + collar_top)
-    hz = 0.5 * (collar_top - nc.bolt_head)
-    for i, (ox, oy, hx, hy) in enumerate(
-        ((centre, 0.0, 0.5 * wall, inner + wall), (-centre, 0.0, 0.5 * wall, inner + wall),
-         (0.0, centre, inner, 0.5 * wall), (0.0, -centre, inner, 0.5 * wall))
-    ):  # fmt: skip
-        bolt_shapes.append(
-            builder.add_shape_box(
-                -1,
-                xform=wp.transform((bolt_xy[0] + ox, bolt_xy[1] + oy, zc), wp.quat_identity()),
-                hx=hx,
-                hy=hy,
-                hz=hz,
-                cfg=thread_cfg if nc.thread == "mesh" else rigid,
-                color=nc.collar_color,
-                label=f"collar_{i}",
-                custom_attributes=None if nc.thread == "mesh" else rigid_attrs,
-            )
+    bolt_shapes.append(
+        builder.add_shape_cylinder(
+            -1,
+            xform=wp.transform((bolt_xy[0], bolt_xy[1], zc), wp.quat_identity()),
+            radius=nc.collar_radius,
+            half_height=0.5 * (collar_top - nc.bolt_head),
+            cfg=thread_cfg if nc.thread == "mesh" else rigid,
+            color=nc.collar_color,
+            label="collar",
+            custom_attributes=None if nc.thread == "mesh" else rigid_attrs,
         )
+    )
 
     # nut: on the stand, turned so that two flats face the fingers (the gripper closes along world y)
     r_flat = 0.5 * nc.nut_across_flats
