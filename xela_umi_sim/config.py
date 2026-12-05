@@ -509,7 +509,7 @@ class NutCfg:
     torque_gain: float = 0.03
     """Tool turning speed per newton of shear error while torquing [rad/(s*N)]."""
     torque_max_rate: float = 0.3
-    torque_ki: float = 0.05
+    torque_ki: float = 0.15
     """Integral gain of the shear servo [rad/(s*N*s)]: the seated nut still settles a few degrees per second
     under load, which a proportional servo alone follows only with a lasting shortfall."""
     torque_integral_max: float = 4.0
@@ -517,7 +517,7 @@ class NutCfg:
     """Fastest tool turning while torquing [rad/s]."""
     torque_squeeze_time: float = 0.4
     """Time to raise the grip force to ``torque_grip_force`` before turning on [s]."""
-    torque_wind_timeout: float = 2.0
+    torque_wind_timeout: float = 3.0
     torque_max_wind_deg: float = 60.0
     """Furthest the tool may turn while winding up and holding [deg]. The nut can still turn a little after the
     tight signal (14 deg in one run) before the shear builds; far beyond that the pads would be slipping, so
