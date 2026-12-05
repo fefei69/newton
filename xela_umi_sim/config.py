@@ -492,6 +492,10 @@ class NutCfg:
     tight_shear: float = 4.0
     """Shear across the finger on the sensing pad that counts as tight [N] (about 0.1 N m on an M16 nut)."""
     tight_samples: int = 2
+    tactile_stop: bool = True
+    """False: ignore the tight signal and stop after ``blind_turn_deg`` instead (the comparison case)."""
+    blind_turn_deg: float = 800.0
+    """Tool rotation of the comparison case [deg]."""
     max_strokes: int = 8
     retreat_height: float = 0.060
     virtual_seat_turns: float = 2.4

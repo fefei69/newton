@@ -101,9 +101,11 @@ class TactilePanel:
         phase_id: np.ndarray,
         scale: float = 1.0,
         events: list[tuple[float, str]] | None = None,
+        phase_names: tuple[str, ...] | None = None,
     ):
         self.cfg = cfg
         self.events = list(events or [])
+        self.phase_names = tuple(phase_names or cfg.demo.phase_names)
         self.vc = cfg.video
         self.t = np.asarray(t, dtype=np.float64)
         self.forces = np.asarray(forces)
@@ -194,7 +196,7 @@ class TactilePanel:
         cell, x_origins, y0 = self._grid_layout()
         title, index_font, label_font = _font(self._px(19)), _font(self._px(11)), _font(self._px(12))
 
-        n_phases = len(self.cfg.demo.phase_names)
+        n_phases = len(self.phase_names)
         draw.text((18 * k, 22 * k), f"{phase_number}/{n_phases}  {phase_name}", fill=TEXT, font=title, anchor="lm")
         draw.text(((self.vc.panel_width - 18) * k, 22 * k), f"t = {t:5.2f} s", fill=TEXT, font=title, anchor="rm")
 
@@ -338,5 +340,5 @@ class TactilePanel:
             Image ``(map_height + plot_height, panel_width, 3)``, uint8 RGB.
         """
         forces = self.forces[sample] if sample >= 0 else np.zeros_like(self.forces[0])
-        name = self.cfg.demo.phase_names[phase_id]
+        name = self.phase_names[phase_id]
         return np.vstack([self.map_image(forces, name, phase_id + 1, t), self.plot_image(t, sample)])

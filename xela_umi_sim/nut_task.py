@@ -111,6 +111,8 @@ class NutController:
         self.events: list[tuple[float, str]] = []
         self.tight: dict | None = None
         self.landing: dict | None = None
+        self.peak_shear = 0.0
+        """Largest shear across the finger seen while turning [N]."""
         self.q_ik = self.ik.solve(home, yaw_quat(0.0), iterations=200)
         kp = scene.model.joint_target_ke.numpy()[scene.arm_qd]
         kd = scene.model.joint_target_kd.numpy()[scene.arm_qd]
@@ -229,12 +231,17 @@ class NutController:
             feed = nc.feed_gain * (nc.push_target - self.axial_push())
             self.pos[2] -= float(np.clip(feed, -nc.feed_max, nc.feed_max)) * self.dt
             shear = self.torque_shear()
+            self.peak_shear = max(self.peak_shear, abs(shear))
             self.count = self.count + 1 if abs(shear) >= nc.tight_shear else 0
-            if self.count >= nc.tight_samples:
-                turned = self.stroke * nc.stroke_deg + math.degrees(self.yaw_start - self.yaw)
-                self.tight = {"time": t, "shear": shear, "stroke": self.stroke + 1, "turned_deg": turned}
+            turned = self.stroke * nc.stroke_deg + math.degrees(self.yaw_start - self.yaw)
+            if nc.tactile_stop and self.count >= nc.tight_samples:
+                self.tight = {"time": t, "shear": shear, "stroke": self.stroke + 1, "turned_deg": turned, "by": "touch"}
                 self.events.append((t, "tight"))
                 self._next("tight", True, f"shear {shear:+.2f} N after {turned:.0f} deg (stroke {self.stroke + 1})")
+            elif not nc.tactile_stop and turned >= nc.blind_turn_deg:
+                self.tight = {"time": t, "shear": shear, "stroke": self.stroke + 1, "turned_deg": turned, "by": "count"}
+                self.events.append((t, "turn count reached"))
+                self._next("tight", True, f"stopped by turn count at {turned:.0f} deg, shear {shear:+.2f} N")
             elif elapsed >= nc.stroke_time:
                 self.stroke += 1
                 detail = f"stroke {self.stroke}: peak shear {shear:+.2f} N, axial {self.axial_push():.2f} N"
@@ -385,6 +392,9 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
             "nut_bottom_above_seat_mm": 1e3 * (nut_bottom - scene.seat_z),
             "nut_tilt_deg": tilt,
             "strokes": ctrl.stroke + (1 if ctrl.tight else 0),
+            "peak_torque_shear_N": ctrl.peak_shear,
+            "tool_turned_deg": ctrl.tight["turned_deg"] if ctrl.tight else ctrl.stroke * nc.stroke_deg,
+            "stopped_by": ctrl.tight["by"] if ctrl.tight else "stroke limit",
             "steps_with_contacts_dropped_by_the_solver": dropped_steps,
         },
         "phases": [vars(r) for r in ctrl.results],
