@@ -67,7 +67,7 @@ class Sim:
                 ),
             )
         else:
-            self.pipeline = newton.CollisionPipeline(model, soft_contact_max=0)
+            self.pipeline = newton.CollisionPipeline(model, soft_contact_max=0, rigid_contact_max=con.nconmax)
         self.contacts = self.pipeline.contacts()
         self.observables = self.solver.observables(kinds=self.readout.solver_observable_kinds, contacts=self.contacts)
 

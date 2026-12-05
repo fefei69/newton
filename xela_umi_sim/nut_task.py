@@ -1,0 +1,427 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Nut-threading task: scripted motion, with every decision that depends on contact taken from the pad.
+
+The arm picks the nut from a stand, lowers it onto the bolt until the pad feels it land, then turns it
+with repeated grasps. While turning, the tool follows the nut down the thread by keeping a small axial
+force on the pad, and the task ends when the shear across the finger says the nut has gone tight.
+
+Tactile signals used (sensing pad only):
+
+* axial force: shear along gravity, relative to the value while the nut hangs free in the grasp;
+* tightening torque: shear across the finger (sensor x). With the pads on two opposite flats, a torque
+  about the bolt axis is carried almost entirely by this shear (measured: 94 %).
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from .config import Config, default_config
+from .controller import GRIPPER_DOWN, ArmIK, PhaseResult, min_jerk
+from .nut_scene import NutScene, build_nut_scene
+from .sim import Sim
+from .xela_pad import quat_to_matrix, sensor_pose_world
+
+logger = logging.getLogger("xela_umi_sim")
+
+
+def yaw_quat(yaw: float) -> tuple[float, float, float, float]:
+    """End-effector orientation ``(x, y, z, w)`` of a top-down grasp turned by ``yaw`` about world z."""
+    s, c = math.sin(0.5 * yaw), math.cos(0.5 * yaw)
+    x, y, z, w = GRIPPER_DOWN
+    return (c * x - s * y, c * y + s * x, c * z + s * w, c * w - s * z)
+
+
+def body_yaw(q: np.ndarray) -> float:
+    """Yaw of a body transform ``(px, py, pz, qx, qy, qz, qw)`` about world z [rad]."""
+    x, y, z, w = q[3:7]
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+@dataclass
+class Move:
+    """Min-jerk move of the tool between two poses."""
+
+    p0: np.ndarray
+    p1: np.ndarray
+    yaw0: float
+    yaw1: float
+    duration: float
+
+    def at(self, elapsed: float) -> tuple[np.ndarray, float]:
+        s = min_jerk(elapsed / self.duration) if self.duration > 0.0 else 1.0
+        return self.p0 + s * (self.p1 - self.p0), self.yaw0 + s * (self.yaw1 - self.yaw0)
+
+
+class NutController:
+    """State machine of the nut-threading task.
+
+    Args:
+        scene: Scene from :func:`xela_umi_sim.nut_scene.build_nut_scene`.
+        sim: Simulation harness of that scene.
+    """
+
+    def __init__(self, scene: NutScene, sim: Sim):
+        self.scene = scene
+        self.sim = sim
+        self.cfg = cfg = scene.cfg
+        self.nc = nc = cfg.nut
+        self.gc = cfg.gripper
+        self.ik = ArmIK(cfg, scene.tcp_offset)
+        self.dt = cfg.control_every * cfg.contact.dt
+        self.sensor_pad = next(p for p in scene.pads if p.sensing)
+
+        half_stroke = math.radians(0.5 * nc.stroke_deg)
+        self.yaw_start = half_stroke
+        """Tool yaw at the start of every stroke [rad]; tightening turns toward negative yaw."""
+        self.yaw_end = -half_stroke
+        grasp = np.array(scene.nut_start) + np.array([0.0, 0.0, nc.grasp_above_bottom - 0.5 * nc.nut_height])
+        above = grasp + np.array([0.0, 0.0, nc.approach_height])
+        lifted = grasp + np.array([0.0, 0.0, nc.lift_height])
+        place = np.array(
+            [scene.bolt_axis[0], scene.bolt_axis[1], scene.bolt_top_z + nc.place_clearance + nc.grasp_above_bottom]
+        )
+        home = np.array(cfg.base_position) + np.array(cfg.demo.home_tcp_offset)
+        self.moves = {
+            "home": Move(home, home, 0.0, 0.0, 0.5),
+            "pre-grasp": Move(home, above, 0.0, 0.0, 1.5),
+            "descend": Move(above, grasp, 0.0, 0.0, 1.0),
+            "lift": Move(grasp, lifted, 0.0, 0.0, 1.0),
+            "transport": Move(lifted, place, 0.0, self.yaw_start, 2.5),
+        }
+        self.phase = "home"
+        self.phase_start = 0.0
+        self.results: list[PhaseResult] = []
+        self.done = False
+        self.pos = home.copy()
+        self.yaw = 0.0
+        self.opening_cmd = self.gc.open_width
+        self.grip_established = False
+        self.grip_ok_time = 0.0
+        self.stroke = 0
+        self.baseline = 0.0
+        """Shear along gravity on the sensing pad with no axial load on the nut [N]."""
+        self.count = 0
+        self.lower_start = 0.0
+        self.events: list[tuple[float, str]] = []
+        self.tight: dict | None = None
+        self.landing: dict | None = None
+        self.q_ik = self.ik.solve(home, yaw_quat(0.0), iterations=200)
+        kp = scene.model.joint_target_ke.numpy()[scene.arm_qd]
+        kd = scene.model.joint_target_kd.numpy()[scene.arm_qd]
+        self.ff_time = kd / kp + cfg.arm.feedforward_lead if cfg.arm.velocity_feedforward else np.zeros(len(kp))
+
+    # ------------------------------------------------------------------ measurements
+    @property
+    def phase_id(self) -> int:
+        return self.nc.phase_names.index(self.phase)
+
+    def home_configuration(self) -> dict[int, float]:
+        """Joint coordinates of the start pose, keyed by ``joint_q`` index."""
+        q = {index: float(value) for index, value in zip(self.scene.arm_q, self.q_ik, strict=True)}
+        q[self.scene.left_q] = q[self.scene.right_q] = self.scene.opening_to_q(self.gc.open_width)
+        return q
+
+    def tcp_pose(self) -> tuple[np.ndarray, np.ndarray]:
+        """Measured tool-centre-point position and rotation matrix."""
+        q = self.sim.body_q()[self.scene.ee_body]
+        rot = quat_to_matrix(q[3:7])
+        return q[:3] + rot @ np.array(self.scene.tcp_offset), rot
+
+    def opening(self) -> float:
+        """Measured distance between the two skin surfaces [m]."""
+        q = self.sim.joint_q()
+        return float(q[self.scene.left_q] + q[self.scene.right_q]) + self.cfg.finger.min_opening
+
+    def pad_force(self) -> float:
+        """Total normal force on the sensing pad [N]."""
+        return float(self.sim.tactile[0, :, 2].sum())
+
+    def shear_along_gravity(self) -> float:
+        """Shear on the sensing pad along gravity [N]; positive when the nut hangs from the pad."""
+        _, r_ws = sensor_pose_world(self.sensor_pad, self.sim.body_q())
+        gravity_s = -r_ws[2, :]
+        total = self.sim.tactile[0].astype(np.float64).sum(axis=0)
+        sc = self.cfg.sensor
+        return float(total[0] * sc.sign_x * gravity_s[0] + total[1] * sc.sign_y * gravity_s[1])
+
+    def axial_push(self) -> float:
+        """Force with which the nut is pressed onto the bolt, as felt by the sensing pad [N]."""
+        return self.baseline - self.shear_along_gravity()
+
+    def torque_shear(self) -> float:
+        """Shear across the finger on the sensing pad [N]: the pad's share of the turning torque."""
+        return float(self.cfg.sensor.sign_x * self.sim.tactile[0, :, 0].sum())
+
+    # ------------------------------------------------------------------ state machine
+    def _next(self, name: str, ok: bool = True, detail: str = "") -> None:
+        t = self.sim.time
+        self.results.append(PhaseResult(self.phase, self.phase_start, t, ok, detail))
+        if not ok:
+            logger.warning("phase '%s' did not meet its condition: %s", self.phase, detail)
+        self.phase, self.phase_start, self.count = name, t, 0
+
+    def _grip(self) -> bool:
+        """Close on the nut and trim the opening to the grip force. True once the force has settled."""
+        gc = self.gc
+        force = self.pad_force()
+        if not self.grip_established:
+            rate = (gc.open_width - gc.close_command) / gc.close_ramp_time
+            self.opening_cmd = max(gc.close_command, self.opening_cmd - rate * self.dt)
+            if force >= gc.grip_force:
+                self.grip_established = True
+        else:
+            self.opening_cmd += gc.force_servo_gain * (force - gc.grip_force) * self.dt
+        settled = self.grip_established and abs(force - gc.grip_force) <= gc.force_tolerance
+        self.grip_ok_time = self.grip_ok_time + self.dt if settled else 0.0
+        return self.grip_ok_time >= 0.2
+
+    def update(self) -> tuple[np.ndarray, float]:
+        """Advance by one control period. Returns arm joint targets [rad] and the carriage target [m]."""
+        nc, gc = self.nc, self.gc
+        t = self.sim.time
+        elapsed = t - self.phase_start
+        phase = self.phase
+
+        if phase in self.moves:
+            move = self.moves[phase]
+            self.pos, self.yaw = move.at(elapsed)
+            if elapsed >= move.duration:
+                tcp, _ = self.tcp_pose()
+                error = 1e3 * float(np.linalg.norm(tcp - move.p1))
+                if phase == "transport":
+                    self.baseline = self.shear_along_gravity()
+                    self.lower_start = float(self.pos[2])
+                following = {"home": "pre-grasp", "pre-grasp": "descend", "descend": "close", "lift": "transport",
+                             "transport": "lower"}[phase]  # fmt: skip
+                self._next(following, error < 1.5, f"tcp error {error:.2f} mm")
+        elif phase in ("close", "regrasp"):
+            if self._grip() and elapsed >= 0.4:
+                detail = f"pad force {self.pad_force():.2f} N, opening {1e3 * self.opening():.2f} mm"
+                if phase == "close":
+                    self._next("lift", True, detail)
+                else:
+                    self.baseline = self.shear_along_gravity() + nc.push_target  # the nut rests on the thread now
+                    self._next("turn", True, detail)
+            elif elapsed >= 3.0:
+                self._next("lift" if phase == "close" else "turn", False, f"pad force {self.pad_force():.2f} N")
+        elif phase == "lower":
+            # guarded: go down until the pad feels the nut land on the bolt
+            self.pos[2] -= nc.lower_speed * self.dt
+            push = self.axial_push()
+            self.count = self.count + 1 if push >= nc.land_push else 0
+            travel = self.lower_start - float(self.pos[2])
+            if self.count >= 2:
+                self.landing = {"time": t, "push": push, "travel": travel}
+                self.events.append((t, "landed"))
+                self._next("turn", True, f"landed after {1e3 * travel:.1f} mm, axial force {push:.2f} N")
+            elif travel >= nc.lower_max:
+                self._next("turn", False, f"no landing felt within {1e3 * nc.lower_max:.0f} mm")
+        elif phase == "turn":
+            s = min_jerk(elapsed / nc.stroke_time)
+            self.yaw = self.yaw_start + s * (self.yaw_end - self.yaw_start)
+            # follow the nut down the thread: keep a small axial force on the pad
+            feed = nc.feed_gain * (nc.push_target - self.axial_push())
+            self.pos[2] -= float(np.clip(feed, -nc.feed_max, nc.feed_max)) * self.dt
+            shear = self.torque_shear()
+            self.count = self.count + 1 if abs(shear) >= nc.tight_shear else 0
+            if self.count >= nc.tight_samples:
+                turned = self.stroke * nc.stroke_deg + math.degrees(self.yaw_start - self.yaw)
+                self.tight = {"time": t, "shear": shear, "stroke": self.stroke + 1, "turned_deg": turned}
+                self.events.append((t, "tight"))
+                self._next("tight", True, f"shear {shear:+.2f} N after {turned:.0f} deg (stroke {self.stroke + 1})")
+            elif elapsed >= nc.stroke_time:
+                self.stroke += 1
+                detail = f"stroke {self.stroke}: peak shear {shear:+.2f} N, axial {self.axial_push():.2f} N"
+                if self.stroke >= nc.max_strokes:
+                    self._next("tight", False, "not tight after the last stroke")
+                else:
+                    self._next("release", True, detail)
+        elif phase == "release":
+            self.opening_cmd = nc.release_opening
+            self.grip_established = False
+            self.grip_ok_time = 0.0
+            if elapsed >= 0.5:
+                self._next("return", self.pad_force() < 0.1, f"pad force {self.pad_force():.2f} N")
+        elif phase == "return":
+            s = min_jerk(elapsed / nc.return_time)
+            self.yaw = self.yaw_end + s * (self.yaw_start - self.yaw_end)
+            if elapsed >= nc.return_time:
+                self._next("regrasp", True, "")
+        elif phase == "tight":
+            # stop turning, let go, and see that the nut stays
+            if elapsed >= 0.3:
+                self.opening_cmd = gc.open_width
+                self.grip_established = False
+            if elapsed >= 1.0:
+                self.retreat_from = self.pos.copy()
+                self._next("retreat", self.tight is not None, "released")
+        elif phase == "retreat":
+            s = min_jerk(elapsed / 1.5)
+            self.pos = self.retreat_from + s * np.array([0.0, 0.0, nc.retreat_height])
+            if elapsed >= 1.5:
+                self.results.append(PhaseResult(phase, self.phase_start, t, True, "done"))
+                self.done = True
+
+        if phase in ("home", "pre-grasp", "descend"):
+            self.opening_cmd = gc.open_width
+        q_previous = self.q_ik
+        self.q_ik = self.ik.solve(self.pos, yaw_quat(self.yaw), iterations=self.cfg.demo.ik_iterations)
+        feedforward = self.ff_time * (self.q_ik - q_previous) / self.dt
+        self.opening_cmd = min(max(self.opening_cmd, gc.opening_min), gc.opening_max)
+        return self.q_ik + feedforward, self.scene.opening_to_q(self.opening_cmd)
+
+
+def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_time: float = 90.0):
+    """Simulate the nut-threading task and log it.
+
+    Args:
+        cfg: Package configuration; defaults to :func:`default_config` with the task's contact settings.
+        record_frames: Whether to keep the body poses of every video frame.
+        max_time: Safety limit on simulated time [s].
+
+    Returns:
+        A :class:`xela_umi_sim.run_demo.Episode`.
+    """
+    from .run_demo import Episode, package_versions  # noqa: PLC0415
+
+    cfg = cfg or nut_config()
+    nc = cfg.nut
+    wall0 = time.perf_counter()
+    scene = build_nut_scene(cfg)
+    sim = Sim(scene)
+    ctrl = NutController(scene, sim)
+    sim.set_configuration(ctrl.home_configuration())
+
+    n_control = cfg.control_every
+    targets_q = [*scene.arm_q, scene.left_q]
+    q_next = np.array([sim.joint_target()[i] for i in targets_q], dtype=np.float64)
+    q_prev = q_next.copy()
+    frame_dt_steps = 1.0 / (cfg.video.fps * cfg.contact.dt)
+    keys = ("t", "tactile_forces", "phase_id", "t_control", "gripper_width", "gripper_command", "ee_pose", "tcp_target",
+            "yaw_command", "peg_pose", "nut_turns", "axial_push", "torque_shear", "phase_id_control", "contact_count",
+            "solver_contact_count", "frame_t", "frame_step", "frame_body_q", "frame_phase_id", "frame_tactile_index")  # fmt: skip
+    log: dict[str, list] = {k: [] for k in keys}
+    next_frame = 0
+    nut = scene.nut_body
+    yaw_prev = body_yaw(sim.body_q()[nut])
+    turned = 0.0  # tightening angle of the nut [rad], positive when tightening (toward negative yaw)
+    dropped_steps = 0
+
+    while not ctrl.done and sim.time < max_time:
+        k = sim.step_count % n_control
+        if k == 0:
+            arm_target, carriage_target = ctrl.update()
+            if ctrl.done:
+                break
+            q_prev = q_next
+            q_next = np.append(arm_target, carriage_target)
+            body_q = sim.body_q()
+            tcp, _ = ctrl.tcp_pose()
+            yaw = body_yaw(body_q[nut])
+            turned -= (yaw - yaw_prev + math.pi) % (2.0 * math.pi) - math.pi
+            yaw_prev = yaw
+            if nc.thread == "none":
+                # stand-in for the seat: a spring that resists tightening beyond a set number of turns
+                # (only while the nut is held: a real thread keeps its torque by friction, a spring would unwind)
+                over = turned - 2.0 * math.pi * nc.virtual_seat_turns
+                held = ctrl.pad_force() > 1.0
+                torque = min(0.3, nc.virtual_seat_stiffness * max(0.0, over)) if held else 0.0
+                sim.set_body_force(nut, torque=(0.0, 0.0, torque))
+            log["t_control"].append(sim.time)
+            log["gripper_width"].append(ctrl.opening())
+            log["gripper_command"].append(ctrl.opening_cmd)
+            log["ee_pose"].append(np.concatenate([tcp, body_q[scene.ee_body][3:7]]))
+            log["tcp_target"].append(ctrl.pos.copy())
+            log["yaw_command"].append(ctrl.yaw)
+            log["peg_pose"].append(body_q[nut].copy())
+            log["nut_turns"].append(turned / (2.0 * math.pi))
+            log["axial_push"].append(ctrl.axial_push())
+            log["torque_shear"].append(ctrl.torque_shear())
+            log["phase_id_control"].append(ctrl.phase_id)
+            n_pipeline = sim.contact_count()
+            n_solver = int(sim.solver.mjw_data.nacon.numpy()[0])
+            dropped_steps += int(n_solver < n_pipeline)
+            log["contact_count"].append(n_pipeline)
+            log["solver_contact_count"].append(n_solver)
+        if sim.step_count >= round(next_frame * frame_dt_steps):
+            log["frame_t"].append(sim.time)
+            log["frame_step"].append(sim.step_count)
+            log["frame_phase_id"].append(ctrl.phase_id)
+            log["frame_tactile_index"].append(max(0, len(log["t"]) - 1))
+            if record_frames:
+                log["frame_body_q"].append(sim.body_q().copy())
+            next_frame += 1
+        sim.set_joint_target(targets_q, q_prev + (k + 1) / n_control * (q_next - q_prev))
+        if sim.step():
+            log["t"].append(sim.time)
+            log["tactile_forces"].append(sim.tactile.copy())
+            log["phase_id"].append(ctrl.phase_id)
+
+    arrays = {key: np.asarray(values) for key, values in log.items() if values}
+    arrays["tactile_forces"] = arrays["tactile_forces"].astype(np.float32)
+    assert arrays["tactile_forces"].shape[1:] == (cfg.sensor.n_sensors, 16, 3)
+    body_q = sim.body_q()
+    nut_bottom = float(body_q[nut][2] - 0.5 * nc.nut_height)
+    rot = quat_to_matrix(body_q[nut][3:7])
+    tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(rot[2, 2])))))
+    seated = abs(nut_bottom - scene.seat_z) < 0.5e-3
+    success = bool(ctrl.tight is not None and seated and tilt < 2.0 and ctrl.done)
+    meta = {
+        "task": "nut threading",
+        "thread": nc.thread,
+        "phase_names": list(nc.phase_names),
+        "events": [[float(t), label] for t, label in ctrl.events],
+        "landing": ctrl.landing,
+        "tight": ctrl.tight,
+        "result": {
+            "success": success,
+            "nut_turns": turned / (2.0 * math.pi),
+            "nut_bottom_above_seat_mm": 1e3 * (nut_bottom - scene.seat_z),
+            "nut_tilt_deg": tilt,
+            "strokes": ctrl.stroke + (1 if ctrl.tight else 0),
+            "steps_with_contacts_dropped_by_the_solver": dropped_steps,
+        },
+        "phases": [vars(r) for r in ctrl.results],
+        "simulated_time": sim.time,
+        "device": str(scene.model.device),
+        "versions": package_versions(),
+    }
+    episode = Episode(cfg=cfg, scene=scene, success=success, phase_results=ctrl.results, arrays=arrays, meta=meta)
+    episode.wall_time = time.perf_counter() - wall0
+    return episode
+
+
+def nut_config() -> Config:
+    """Default configuration with the contact settings the nut task was developed with."""
+    cfg = default_config()
+    con = cfg.contact
+    con.model = "newton"
+    con.force_impedance = 0.5
+    con.skin_ke = 1000.0
+    con.skin_kd = 40.0
+    # the nut weighs 33 g: with the default rigid gains it jitters and drifts on the stand
+    con.stiff_ke = 2000.0
+    con.stiff_kd = 20.0
+    con.nconmax = 1500
+    con.njmax = 6000
+    return cfg
+
+
+def summarize_nut(episode) -> str:
+    """Phase table and result of a nut episode."""
+    lines = [f"{'phase':12s} {'t0':>6s} {'t1':>6s}  ok   detail"]
+    for r in episode.phase_results:
+        lines.append(f"{r.name:12s} {r.start:6.2f} {r.end:6.2f}  {'yes' if r.success else 'NO ':3s}  {r.detail}")
+    res = episode.meta["result"]
+    lines.append(
+        f"success: {res['success']}; nut turned {res['nut_turns']:.2f} turns, bottom {res['nut_bottom_above_seat_mm']:+.2f} mm "
+        f"from the seat, tilt {res['nut_tilt_deg']:.2f} deg, {res['strokes']} strokes; "
+        f"simulated {episode.meta['simulated_time']:.1f} s in {episode.wall_time:.0f} s"
+    )
+    return "\n".join(lines)

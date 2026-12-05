@@ -425,6 +425,86 @@ class DemoCfg:
 
 
 @dataclass
+class NutCfg:
+    """Nut-threading task: pick an M16 nut, set it on a fixed bolt, turn it down with regrasps and stop
+    when the pad feels it go tight. Scripted and tactile-triggered. Uses ``contact.model = "newton"``."""
+
+    thread: str = "mesh"
+    """``"mesh"``: real thread geometry from mesh distance fields (CUDA only). ``"none"``: a solid nut on a
+    plain post with a spring standing in for the seat, for developing the motion on the CPU."""
+    size: str = "m16_loose"
+    """Factory nut/bolt pair (NVIDIA IsaacGymEnvs ``factory_nut_bolt`` meshes)."""
+    asset_dir: str | None = None
+    """Folder with the Factory OBJ files; ``None`` downloads them into Newton's cache."""
+    pitch: float = 0.002
+    """Thread pitch [m] (M16)."""
+    nut_mass: float = 0.033
+    nut_across_flats: float = 0.024
+    nut_height: float = 0.013
+    nut_color: tuple[float, float, float] = (0.55, 0.57, 0.62)
+    bolt_color: tuple[float, float, float] = (0.42, 0.44, 0.50)
+    collar_color: tuple[float, float, float] = (0.25, 0.45, 0.75)
+    thread_mu: float = 0.15
+    """Friction in the thread. Below about pitch / (pi * diameter) = 0.04 a nut runs down on its own."""
+    thread_ke: float = 1.0e7
+    thread_kd: float = 1.0e4
+    thread_gap: float = 0.005
+    sdf_resolution: int = 512
+    sdf_band: float = 0.005
+    sdf_cache_dir: str | None = None
+
+    stand_xy: tuple[float, float] = (0.26, -0.07)
+    """Pick stand position relative to the arm base axis [m]."""
+    stand_size: tuple[float, float, float] = (0.030, 0.030, 0.015)
+    bolt_xy: tuple[float, float] = (0.27, 0.04)
+    """Bolt axis relative to the arm base axis [m]."""
+    bolt_top: float = 0.041
+    """Height of the bolt's upper end above its base [m]."""
+    bolt_head: float = 0.016
+    """Height of the bolt's unthreaded base [m]."""
+    bolt_radius: float = 0.008
+    seat_height: float = 0.035
+    """Top of the collar above the bolt's base [m]: where the nut lands and goes tight."""
+    collar_inner: float = 0.0095
+    collar_wall: float = 0.004
+
+    grasp_above_bottom: float = 0.0123
+    """Pad centre above the nut's lower face in the grasp [m]: keeps the fingertips above that face."""
+    approach_height: float = 0.050
+    lift_height: float = 0.050
+    place_clearance: float = 0.004
+    """Gap between the nut and the bolt's upper end before the guarded lowering [m]."""
+    lower_speed: float = 0.004
+    lower_max: float = 0.012
+    land_push: float = 0.4
+    """Axial force on the sensing pad that counts as landed on the bolt [N]."""
+    push_target: float = 0.5
+    """Axial force on the sensing pad kept while turning [N]: the tool follows the nut down the thread."""
+    feed_gain: float = 0.004
+    """Tool speed along the bolt per newton of axial force error [m/(s*N)]."""
+    feed_max: float = 0.004
+    stroke_deg: float = 300.0
+    """Turn per grasp [deg]. A multiple of 60 deg, so the flats line up again for the regrasp."""
+    stroke_time: float = 3.0
+    return_time: float = 1.5
+    release_opening: float = 0.034
+    """Opening for the return stroke [m]: clears the nut's corners (27.7 mm across)."""
+    tight_shear: float = 4.0
+    """Shear across the finger on the sensing pad that counts as tight [N] (about 0.1 N m on an M16 nut)."""
+    tight_samples: int = 2
+    max_strokes: int = 8
+    retreat_height: float = 0.060
+    virtual_seat_turns: float = 2.4
+    """``thread = "none"`` only: turns after which the stand-in spring starts to resist."""
+    virtual_seat_stiffness: float = 1.5
+    """``thread = "none"`` only: torque per radian past that point [N m/rad]."""
+    phase_names: tuple[str, ...] = (
+        "home", "pre-grasp", "descend", "close", "lift", "transport", "lower",
+        "turn", "release", "return", "regrasp", "tight", "retreat",
+    )  # fmt: skip
+
+
+@dataclass
 class VideoCfg:
     """Video layout (Demo task and video spec)."""
 
@@ -507,6 +587,7 @@ class Config:
     parts: PartsCfg = field(default_factory=PartsCfg)
     gripper: GripperCfg = field(default_factory=GripperCfg)
     demo: DemoCfg = field(default_factory=DemoCfg)
+    nut: NutCfg = field(default_factory=NutCfg)
     video: VideoCfg = field(default_factory=VideoCfg)
     taxel_order: tuple[int, ...] = TAXEL_ORDER
     device: str | None = None
