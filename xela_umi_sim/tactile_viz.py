@@ -164,7 +164,7 @@ class TactilePanel:
         ticks = np.linspace(0.0, self.vc.normal_scale, 4)
         for value in ticks:
             y = bar_top + (1.0 - value / self.vc.normal_scale) * bar_h
-            draw.text((bar_x + bar_w + 8 * k, y), f"{value:g}", fill=TEXT_SECONDARY, font=tiny, anchor="lm")
+            draw.text((bar_x + bar_w + 8 * k, y), f"{value:.3g}", fill=TEXT_SECONDARY, font=tiny, anchor="lm")
         draw.text((bar_x - 4 * k, bar_top - 16 * k), "normal z [N]", fill=TEXT, font=tiny, anchor="lm")
         # shear legend: an arrow one cell long (beside the colour bar, or below the grids when there are two)
         if self.n_sensors == 1:
@@ -232,6 +232,15 @@ class TactilePanel:
                 box = draw.textbbox(position, text, font=label_font, anchor="mm")
                 draw.rectangle([box[0] - 3 * k, box[1] - 2 * k, box[2] + 3 * k, box[3] + 2 * k], fill=SURFACE)
                 draw.text(position, text, fill=TEXT_SECONDARY, font=label_font, anchor="mm")
+        if self.n_sensors == 1:
+            # the sensor's totals as numbers, below the legend
+            total = forces[0].astype(np.float64).sum(axis=0)
+            lx, right = (x_origins[0] + 4 * cell + 40) * k, (self.vc.panel_width - 18) * k
+            value_font = _font(self._px(14))
+            for i, (label, value) in enumerate((("sum z", total[2]), ("sum x", total[0]), ("sum y", total[1]))):
+                y = (y0 + 4 * cell - 10 + 17 * i) * k
+                draw.text((lx, y), label, fill=TEXT_SECONDARY, font=label_font, anchor="lm")
+                draw.text((right, y), f"{value:+6.2f} N", fill=TEXT, font=value_font, anchor="rm")
         return np.asarray(img.resize((self.width, self.map_height), Image.LANCZOS))
 
     # ------------------------------------------------------------------ time series
@@ -278,14 +287,18 @@ class TactilePanel:
                 if len(points) > 1:
                     shade = colour if s == 0 else tuple(int(0.5 * c + 0.5 * 255) for c in colour)
                     draw.line(points, fill=shade, width=self._px(2), joint="curve")
-        # events: a dashed line through both plots with its label beside it
+        # events: a dashed line through both plots with its label beside it; labels of events close together
+        # in time go on successive lines so they do not overlap
+        label_line, last_x = 0, -1.0e9
         for time, text in self.events:
             x = float(x_of(time))
             y, y_end = tops[0] * k, (tops[1] + plot_h) * k
             while y < y_end:
                 draw.line([(x, y), (x, min(y + 5 * k, y_end))], fill=TEXT, width=SS)
                 y += 9 * k
-            draw.text((x - 5 * k, (tops[1] + 30) * k), text, fill=TEXT, font=tiny, anchor="rm")
+            label_line = label_line + 1 if x - last_x < 70 * k else 0
+            last_x = x
+            draw.text((x - 5 * k, (tops[1] + 30 + 14 * label_line) * k), text, fill=TEXT, font=tiny, anchor="rm")
         # time axis
         axis_y = (tops[1] + plot_h + 6) * k
         for tick in np.arange(0.0, self.t_end + 1.0e-9, 2.0 if self.t_end > 6.0 else 1.0):

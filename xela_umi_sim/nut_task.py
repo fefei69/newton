@@ -112,7 +112,9 @@ class NutController:
         self.tight: dict | None = None
         self.landing: dict | None = None
         self.peak_shear = 0.0
-        """Largest shear across the finger seen while turning [N]."""
+        """Largest shear across the finger seen while turning, before the tight signal [N]."""
+        self.tq: dict = {}
+        self.torque_result: dict | None = None
         self.q_ik = self.ik.solve(home, yaw_quat(0.0), iterations=200)
         kp = scene.model.joint_target_ke.numpy()[scene.arm_qd]
         kd = scene.model.joint_target_kd.numpy()[scene.arm_qd]
@@ -168,20 +170,116 @@ class NutController:
             logger.warning("phase '%s' did not meet its condition: %s", self.phase, detail)
         self.phase, self.phase_start, self.count = name, t, 0
 
-    def _grip(self) -> bool:
-        """Close on the nut and trim the opening to the grip force. True once the force has settled."""
+    def _grip(self, target: float | None = None) -> bool:
+        """Close on the nut and trim the opening to a grip force [N] (default ``gripper.grip_force``).
+        True once the force has settled."""
         gc = self.gc
+        target = gc.grip_force if target is None else target
         force = self.pad_force()
         if not self.grip_established:
             rate = (gc.open_width - gc.close_command) / gc.close_ramp_time
             self.opening_cmd = max(gc.close_command, self.opening_cmd - rate * self.dt)
-            if force >= gc.grip_force:
+            if force >= target:
                 self.grip_established = True
         else:
-            self.opening_cmd += gc.force_servo_gain * (force - gc.grip_force) * self.dt
-        settled = self.grip_established and abs(force - gc.grip_force) <= gc.force_tolerance
+            self.opening_cmd += gc.force_servo_gain * (force - target) * self.dt
+        settled = self.grip_established and abs(force - target) <= gc.force_tolerance
         self.grip_ok_time = self.grip_ok_time + self.dt if settled else 0.0
         return self.grip_ok_time >= 0.2
+
+    def _start_torque(self, t: float) -> None:
+        body_q = self.sim.body_q()
+        self.tq = {
+            "step": "squeeze",
+            "step_start": t,
+            "sign": self._tightening_sign(),
+            "yaw_at_tight": self.yaw,
+            "hold_start": None,
+            "shear": [],
+            "normal": [],
+            "nut_yaw0": None,
+            "tool_yaw0": None,
+            "nut_yaw_tight": body_yaw(body_q[self.scene.nut_body]),
+        }
+
+    def _tightening_sign(self) -> float:
+        """Sign of the sensing pad's shear-x reading when the tool tightens the nut (turns toward negative yaw).
+
+        The pad moves along -yaw about the bolt axis; the nut's friction on the pad opposes that motion, and the
+        readout reports the force on the pad along sensor x times ``sensor.sign_x``.
+        """
+        p_s, r_ws = sensor_pose_world(self.sensor_pad, self.sim.body_q())
+        radial = np.array([p_s[0] - self.scene.bolt_axis[0], p_s[1] - self.scene.bolt_axis[1], 0.0])
+        pad_velocity = np.array([radial[1], -radial[0], 0.0])  # (-z) x radial
+        return 1.0 if self.cfg.sensor.sign_x * float(-pad_velocity @ r_ws[:, 0]) > 0.0 else -1.0
+
+    def _torque_step(self, t: float) -> None:
+        """Torque the seated nut: squeeze, turn on to the target shear, hold it, ease off."""
+        nc, gc, tq = self.nc, self.gc, self.tq
+        in_step = t - tq["step_start"]
+        mag = tq["sign"] * self.torque_shear()  # shear in the tightening direction [N]
+        rate = 0.0
+        if tq["step"] == "squeeze":
+            # raise the grip force with the shear eased to zero: the pads have usually crept a little on the flats
+            # when the nut went tight, and squeezing harder turns the nut square to them again
+            s = min(1.0, in_step / nc.torque_squeeze_time)
+            self._grip(gc.grip_force + s * (nc.torque_grip_force - gc.grip_force))
+            rate = nc.torque_gain * (0.0 - mag)
+            if s >= 1.0:
+                tq["step"], tq["step_start"] = "wind", t
+                tq["yaw_wind_start"] = self.yaw
+        elif tq["step"] in ("wind", "hold"):
+            self._grip(nc.torque_grip_force)
+            rate = nc.torque_gain * (nc.torque_target_shear - mag)
+            if tq["step"] == "wind" and (mag >= 0.95 * nc.torque_target_shear or in_step >= nc.torque_wind_timeout):
+                body_q = self.sim.body_q()
+                tq.update(step="hold", step_start=t, hold_start=t, reached=mag >= 0.95 * nc.torque_target_shear)
+                tq["nut_yaw0"] = body_yaw(body_q[self.scene.nut_body])
+                tq["tool_yaw0"] = body_yaw(body_q[self.scene.ee_body])
+                self.events.append((t, "torque on"))
+            elif tq["step"] == "hold":
+                tq["shear"].append(mag)
+                tq["normal"].append(self.pad_force())
+                if in_step >= nc.torque_hold:
+                    self._finish_torque(t)
+        elif tq["step"] == "relax":
+            s = min(1.0, in_step / nc.torque_relax_time)
+            self._grip(nc.torque_grip_force + s * (gc.grip_force - nc.torque_grip_force))
+            rate = nc.torque_gain * ((1.0 - s) * nc.torque_target_shear - mag)
+            if s >= 1.0:
+                self._next("tight", self.torque_result["reached"], self.torque_result["detail"])
+        rate = float(np.clip(rate, -nc.torque_max_rate, nc.torque_max_rate))
+        if tq["step"] == "squeeze":
+            floor = math.radians(-170.0)
+            self.yaw = max(self.yaw - rate * self.dt, floor)
+            return
+        # tightening turns toward negative yaw; never further than the slip guard or the wrist allows
+        floor = max(tq.get("yaw_wind_start", self.yaw) - math.radians(nc.torque_max_wind_deg), math.radians(-170.0))
+        self.yaw = max(self.yaw - rate * self.dt, floor)
+
+    def _finish_torque(self, t: float) -> None:
+        nc, tq = self.nc, self.tq
+        body_q = self.sim.body_q()
+        wrap = lambda a: (a + math.pi) % (2.0 * math.pi) - math.pi  # noqa: E731
+        nut_turn = -math.degrees(wrap(body_yaw(body_q[self.scene.nut_body]) - tq["nut_yaw0"]))
+        tool_turn = -math.degrees(wrap(body_yaw(body_q[self.scene.ee_body]) - tq["tool_yaw0"]))
+        shear = np.abs(np.array(tq["shear"]))
+        self.torque_result = {
+            "reached": bool(tq["reached"]),
+            "hold_start": float(tq["hold_start"]),
+            "hold_end": float(t),
+            "target_shear": nc.torque_target_shear,
+            "mean_shear": float(shear.mean()),
+            "min_shear": float(shear.min()),
+            "max_shear": float(shear.max()),
+            "mean_normal": float(np.mean(tq["normal"])),
+            "nut_turn_during_hold_deg": nut_turn,
+            "tool_turn_during_hold_deg": tool_turn,
+            "detail": f"held {shear.mean():.1f} N shear (min {shear.min():.1f}) for {t - tq['hold_start']:.2f} s "
+            f"at {np.mean(tq['normal']):.1f} N grip; nut turned {nut_turn:+.1f} deg, tool {tool_turn:+.1f} deg",
+        }
+        self.events.append((t, "torque off"))
+        self.tq.update(step="relax", step_start=t)
 
     def update(self) -> tuple[np.ndarray, float]:
         """Advance by one control period. Returns arm joint targets [rad] and the carriage target [m]."""
@@ -237,7 +335,12 @@ class NutController:
             if nc.tactile_stop and self.count >= nc.tight_samples:
                 self.tight = {"time": t, "shear": shear, "stroke": self.stroke + 1, "turned_deg": turned, "by": "touch"}
                 self.events.append((t, "tight"))
-                self._next("tight", True, f"shear {shear:+.2f} N after {turned:.0f} deg (stroke {self.stroke + 1})")
+                detail = f"shear {shear:+.2f} N after {turned:.0f} deg (stroke {self.stroke + 1})"
+                if nc.torque_up:
+                    self._start_torque(t)
+                    self._next("torque", True, detail)
+                else:
+                    self._next("tight", True, detail)
             elif not nc.tactile_stop and turned >= nc.blind_turn_deg:
                 self.tight = {"time": t, "shear": shear, "stroke": self.stroke + 1, "turned_deg": turned, "by": "count"}
                 self.events.append((t, "turn count reached"))
@@ -260,6 +363,8 @@ class NutController:
             self.yaw = self.yaw_end + s * (self.yaw_start - self.yaw_end)
             if elapsed >= nc.return_time:
                 self._next("regrasp", True, "")
+        elif phase == "torque":
+            self._torque_step(t)
         elif phase == "tight":
             # stop turning, let go, and see that the nut stays
             if elapsed >= 0.3:
@@ -318,6 +423,7 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
     nut = scene.nut_body
     yaw_prev = body_yaw(sim.body_q()[nut])
     turned = 0.0  # tightening angle of the nut [rad], positive when tightening (toward negative yaw)
+    seat_turned, seat_yaw_prev = 0.0, yaw_prev
     dropped_steps = 0
 
     while not ctrl.done and sim.time < max_time:
@@ -333,13 +439,6 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
             yaw = body_yaw(body_q[nut])
             turned -= (yaw - yaw_prev + math.pi) % (2.0 * math.pi) - math.pi
             yaw_prev = yaw
-            if nc.thread == "none":
-                # stand-in for the seat: a spring that resists tightening beyond a set number of turns
-                # (only while the nut is held: a real thread keeps its torque by friction, a spring would unwind)
-                over = turned - 2.0 * math.pi * nc.virtual_seat_turns
-                held = ctrl.pad_force() > 1.0
-                torque = min(0.3, nc.virtual_seat_stiffness * max(0.0, over)) if held else 0.0
-                sim.set_body_force(nut, torque=(0.0, 0.0, torque))
             log["t_control"].append(sim.time)
             log["gripper_width"].append(ctrl.opening())
             log["gripper_command"].append(ctrl.opening_cmd)
@@ -364,6 +463,20 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
             if record_frames:
                 log["frame_body_q"].append(sim.body_q().copy())
             next_frame += 1
+        if nc.thread == "none":
+            # stand-in for the seat, applied every step: a damped spring that resists tightening beyond a set
+            # number of turns, only while the nut is held (a real thread keeps its torque by friction)
+            body = sim.body_q()[nut]
+            yaw = body_yaw(body)
+            seat_turned -= (yaw - seat_yaw_prev + math.pi) % (2.0 * math.pi) - math.pi
+            seat_yaw_prev = yaw
+            over = seat_turned - 2.0 * math.pi * nc.virtual_seat_turns
+            torque = 0.0
+            if over > 0.0 and ctrl.pad_force() > 1.0:
+                spin = float(sim.state.body_qd.numpy()[nut][5])
+                torque = nc.virtual_seat_stiffness * over - nc.virtual_seat_damping * spin
+                torque = min(max(torque, 0.0), 1.0)
+            sim.set_body_force(nut, torque=(0.0, 0.0, torque))
         sim.set_joint_target(targets_q, q_prev + (k + 1) / n_control * (q_next - q_prev))
         if sim.step():
             log["t"].append(sim.time)
@@ -378,11 +491,12 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
     rot = quat_to_matrix(body_q[nut][3:7])
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(rot[2, 2])))))
     seated = abs(nut_bottom - scene.seat_z) < 0.5e-3
+    torqued = not (nc.tactile_stop and nc.torque_up) or bool(ctrl.torque_result and ctrl.torque_result["reached"])
     if nc.thread == "mesh":
-        success = bool(ctrl.tight is not None and seated and tilt < 2.0 and ctrl.done)
+        success = bool(ctrl.tight is not None and seated and tilt < 2.0 and ctrl.done and torqued)
     else:
         # nothing holds the stand-in nut on its post once it is released, so only the sequence counts
-        success = bool(ctrl.tight is not None and ctrl.done)
+        success = bool(ctrl.tight is not None and ctrl.done and torqued)
     meta = {
         "task": "nut threading",
         "thread": nc.thread,
@@ -390,6 +504,7 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
         "events": [[float(t), label] for t, label in ctrl.events],
         "landing": ctrl.landing,
         "tight": ctrl.tight,
+        "torque_up": ctrl.torque_result,
         "result": {
             "success": success,
             "nut_turns": turned / (2.0 * math.pi),
@@ -419,6 +534,12 @@ def nut_config() -> Config:
     con.force_impedance = 0.5
     con.skin_ke = 1000.0
     con.skin_kd = 40.0
+    # stiffer friction: at impratio 10 the pads creep about 2 deg/s on the flats under a 0.3 N m twist, at 100
+    # about 0.3 deg/s, so the torque can be held
+    con.impratio = 100.0
+    # a stiffer gripper servo: with the default gain the squeeze tops out near 22 N, too little to torque the nut
+    cfg.arm.gripper_kp = 8000.0
+    cfg.arm.gripper_kd = 170.0
     # the nut weighs 33 g: with the default rigid gains it jitters and drifts on the stand
     con.stiff_ke = 2000.0
     con.stiff_kd = 20.0
@@ -431,8 +552,10 @@ def nut_config() -> Config:
     vc.inset_eye_offset = (0.20, 0.0, 0.05)
     vc.inset_follow_yaw = True
     vc.inset_fov_deg = 16.0
-    vc.shear_scale = 0.5
-    vc.plot_shear_max = 10.0
+    vc.normal_scale = 6.0
+    vc.shear_scale = 2.0
+    vc.plot_shear_max = 20.0
+    vc.plot_normal_max = 40.0
     return cfg
 
 

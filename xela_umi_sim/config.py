@@ -494,17 +494,41 @@ class NutCfg:
     tight_samples: int = 2
     tactile_stop: bool = True
     """False: ignore the tight signal and stop after ``blind_turn_deg`` instead (the comparison case)."""
+    torque_up: bool = True
+    """After the tight signal, squeeze harder and turn on until the shear reaches ``torque_target_shear``,
+    hold it for ``torque_hold``, then ease off. Off: let go as soon as the nut is felt tight."""
+    torque_grip_force: float = 35.0
+    """Grip force while torquing [N]. Measured on the stand-in: the pads start to creep on the flats once the
+    shear passes about 0.5 of the grip force, and slip outright near 0.7."""
+    torque_target_shear: float = 15.0
+    """Shear across the finger to reach and hold [N] (about 0.4 N m on the nut)."""
+    torque_hold: float = 1.0
+    """How long the target shear is held [s]."""
+    torque_gain: float = 0.03
+    """Tool turning speed per newton of shear error while torquing [rad/(s*N)]."""
+    torque_max_rate: float = 0.3
+    """Fastest tool turning while torquing [rad/s]."""
+    torque_squeeze_time: float = 0.4
+    """Time to raise the grip force to ``torque_grip_force`` before turning on [s]."""
+    torque_wind_timeout: float = 2.0
+    torque_max_wind_deg: float = 15.0
+    """Furthest the tool may turn while winding up and holding [deg]; beyond it the pads are slipping, so the
+    tool holds its angle instead of turning on."""
+    torque_relax_time: float = 0.5
+    """Time to bring the shear and the grip force back down before letting go [s]."""
     blind_turn_deg: float = 800.0
     """Tool rotation of the comparison case [deg]."""
     max_strokes: int = 8
     retreat_height: float = 0.060
     virtual_seat_turns: float = 2.4
     """``thread = "none"`` only: turns after which the stand-in spring starts to resist."""
-    virtual_seat_stiffness: float = 1.5
+    virtual_seat_stiffness: float = 10.0
     """``thread = "none"`` only: torque per radian past that point [N m/rad]."""
+    virtual_seat_damping: float = 0.01
+    """``thread = "none"`` only: torque per radian per second of tightening spin past that point [N m s/rad]."""
     phase_names: tuple[str, ...] = (
         "home", "pre-grasp", "descend", "close", "lift", "transport", "lower",
-        "turn", "release", "return", "regrasp", "tight", "retreat",
+        "turn", "release", "return", "regrasp", "torque", "tight", "retreat",
     )  # fmt: skip
 
 

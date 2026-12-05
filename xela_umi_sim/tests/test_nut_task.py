@@ -45,6 +45,25 @@ def _config(thread: str, **nut):
     return cfg
 
 
+def _check_torque_up(episode) -> None:
+    """After the tight signal the shear is brought to its target and held for the set time without slipping."""
+    nc = episode.cfg.nut
+    tq = episode.meta["torque_up"]
+    assert tq is not None and tq["reached"], tq
+    assert tq["hold_end"] - tq["hold_start"] >= nc.torque_hold - 0.02
+    assert tq["min_shear"] >= 0.85 * nc.torque_target_shear, tq
+    assert abs(tq["tool_turn_during_hold_deg"] - tq["nut_turn_during_hold_deg"]) <= 3.0, "the pads slipped on the nut"
+    # the reading stays large for the whole hold and comes back down before the fingers open
+    a = episode.arrays
+    t = a["t"]
+    shear = np.abs(a["tactile_forces"][:, 0, :, 0].sum(axis=1))
+    hold = (t >= tq["hold_start"]) & (t <= tq["hold_end"])
+    assert shear[hold].min() >= 0.85 * nc.torque_target_shear
+    names = list(nc.phase_names)
+    tight_phase = a["phase_id"] == names.index("tight")
+    assert shear[tight_phase][:5].max() <= 0.3 * nc.torque_target_shear, "the shear was not eased off before letting go"
+
+
 def _phases(episode, name: str):
     return [r for r in episode.phase_results if r.name == name]
 
@@ -69,6 +88,7 @@ def test_nut_sequence_with_stand_in(stand_in_episode):
     tight = ep.meta["tight"]
     assert tight is not None and tight["by"] == "touch"
     assert abs(tight["shear"]) >= ep.cfg.nut.tight_shear
+    _check_torque_up(ep)
     out = ep.arrays["tactile_forces"]
     assert out.shape[1:] == (1, 16, 3) and out.dtype == np.float32
 
@@ -96,6 +116,7 @@ def test_nut_threads_on_and_stops_by_touch(thread_episode):
     assert ep.success, res
     assert all(r.success for r in ep.phase_results), [(r.name, r.detail) for r in ep.phase_results if not r.success]
     assert res["stopped_by"] == "touch"
+    _check_torque_up(ep)
     assert abs(res["nut_bottom_above_seat_mm"]) <= 0.1
     assert res["nut_tilt_deg"] <= 0.5
     assert res["steps_with_contacts_dropped_by_the_solver"] == 0
