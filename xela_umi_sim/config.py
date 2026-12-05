@@ -526,6 +526,8 @@ class NutCfg:
     """MuJoCo ``impratio`` while torquing. At the task's 10 the soft friction model lets the pads creep about
     2 deg/s on the flats under a 0.3 N m twist, so a large shear cannot be held; at 100, about 0.3 deg/s.
     Using 100 for the whole task instead made the arm-held nut jam near the seat."""
+    torque_feedforward_tau: float = 0.15
+    """Time constant with which the arm's velocity feedforward follows its new value during the torque phase [s]."""
     torque_relax_time: float = 0.6
     """Time to bring the shear back to zero at full grip before letting go [s]."""
     torque_ungrip_time: float = 0.3

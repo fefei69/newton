@@ -114,6 +114,7 @@ class NutController:
         self.peak_shear = 0.0
         """Largest shear across the finger seen while turning, before the tight signal [N]."""
         self.tq: dict = {}
+        self.ff_last = np.zeros(len(scene.arm_q))
         self.torque_result: dict | None = None
         self.q_ik = self.ik.solve(home, yaw_quat(0.0), iterations=200)
         kp = scene.model.joint_target_ke.numpy()[scene.arm_qd]
@@ -252,9 +253,10 @@ class NutController:
                 np.clip(tq["integral"] + error * self.dt, -nc.torque_integral_max, nc.torque_integral_max)
             )
             rate = nc.torque_gain * error + nc.torque_ki * tq["integral"]
-            if tq["step"] == "wind" and (mag >= 0.95 * nc.torque_target_shear or in_step >= nc.torque_wind_timeout):
+            tq["above"] = tq.get("above", 0) + 1 if mag >= 0.95 * nc.torque_target_shear else 0
+            if tq["step"] == "wind" and (tq["above"] >= 3 or in_step >= nc.torque_wind_timeout):
                 body_q = self.sim.body_q()
-                tq.update(step="hold", step_start=t, hold_start=t, reached=mag >= 0.95 * nc.torque_target_shear)
+                tq.update(step="hold", step_start=t, hold_start=t, reached=tq["above"] >= 3)
                 tq["nut_yaw0"] = body_yaw(body_q[self.scene.nut_body])
                 tq["tool_yaw0"] = self.tool_yaw()
                 self.events.append((t, "torque on"))
@@ -413,6 +415,12 @@ class NutController:
         q_previous = self.q_ik
         self.q_ik = self.ik.solve(self.pos, yaw_quat(self.yaw), iterations=self.cfg.demo.ik_iterations)
         feedforward = self.ff_time * (self.q_ik - q_previous) / self.dt
+        if self.phase in ("torque", "tight"):
+            # in firm contact the feedforward must not jump: when the tool stops turning, a sudden drop of the
+            # velocity feedforward snaps the wrist back by about a degree and reverses the shear on the pad
+            blend = 1.0 - math.exp(-self.dt / self.nc.torque_feedforward_tau)
+            feedforward = self.ff_last + blend * (feedforward - self.ff_last)
+        self.ff_last = feedforward
         self.opening_cmd = min(max(self.opening_cmd, gc.opening_min), gc.opening_max)
         return self.q_ik + feedforward, self.scene.opening_to_q(self.opening_cmd)
 
