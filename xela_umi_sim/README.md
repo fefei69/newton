@@ -8,10 +8,12 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
 ## Status
 
 - **Phases 0-6 are implemented and pass on the CPU and on CUDA.** `python xela_umi_sim/run_demo.py` writes the
-  video and the logs, and `pytest xela_umi_sim/tests` passes on both devices: 18 tests, covering T1-T10 plus
-  seven extra checks.
-- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02, one Slurm job on 2026-12-01, before the
-  contact-model switch of 2026-12-04 was added; the tests have not been re-run on CUDA since). The demo inserts
+  video and the logs, and `pytest xela_umi_sim/tests` passes on both devices: 18 tests for the peg demo and the
+  pad (T1-T10 plus seven extra checks), and 6 for the nut task below, of which 4 need CUDA and are skipped
+  without it.
+- **A second task threads an M16 nut onto a bolt with real thread geometry** and stops by touch; see
+  [Nut-threading task](#nut-threading-task). It needs CUDA and a contact model other than the validated default.
+- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02; all 24 tests last passed there on 2026-12-04). The demo inserts
   the peg and the tactile stop fires at 11.79 s, as on the CPU. CUDA runs are not bit-for-bit repeatable, so
   T9 uses a statistical check there; see [Validation results](#validation-results).
 - **Three render routes work.** The CPU node this was built on has no GPU and no EGL, so `outputs/demo.mp4` there
@@ -75,6 +77,87 @@ On the L40S node (8 CPU cores) the simulation takes about 93 s on CUDA, the same
 one world gains nothing from the GPU. The RTX video takes about 80 s more, the full test suite 9 min, and the
 first CUDA run about 3 min extra to compile kernels. The first RTX frame on a machine takes about 3 min while
 the renderer compiles its shaders.
+
+## Nut-threading task
+
+A second task, added after the peg demo: thread an M16 nut onto a fixed bolt. It is scripted like the peg demo,
+but every decision that depends on contact is taken from the pad.
+
+```bash
+uv sync --extra examples --extra rtx              # rtx only for the path-traced video
+uv pip install -r xela_umi_sim/requirements.txt
+python xela_umi_sim/run_nut_demo.py --renderer rtx                           # real threads: needs CUDA
+python xela_umi_sim/run_nut_demo.py --thread none --device cpu --no-video    # stand-in nut, any machine
+```
+
+It writes `outputs/nut_demo.mp4`, `outputs/nut_demo_log.npz` and `outputs/nut_demo_meta.json`.
+
+**The sequence.** Pick the nut from a stand, carry it over the bolt, lower it until it lands, then turn it
+300 deg per grasp: turn, let go, turn back, grasp again (the wrist turns +-180 deg, and 300 deg is a multiple of
+60 deg, so the flats line up again). Stop when the nut is tight, let go, retreat.
+
+**Where the pad decides** (sensing pad only, `nut_task.py`):
+
+| Decision | Signal | Rule |
+|---|---|---|
+| The nut has landed on the bolt | axial force: shear along gravity, relative to its value while the nut hangs free | at least 0.4 N for two samples |
+| How fast to follow the nut down the thread | the same axial force | the tool moves along the bolt to keep it at 0.5 N |
+| The nut is tight | shear across the finger | at least 4 N for two samples |
+
+With the pads on two opposite flats, a torque about the bolt axis is carried by the shear across the finger:
+measured on the CPU with a known torque on a hex part, that shear accounts for 94 % of the torque and the
+normal force does not change until the grip slips, at about 0.25 N m with a 10 N grip.
+
+**Result with real threads** (one run on an NVIDIA L40S; the run in the video):
+
+- The landing is felt after 5.9 mm of lowering.
+- The nut runs down at 2 mm per turn, the M16 pitch, once it has engaged in the first stroke.
+- The stop fires in the third stroke, after 803 deg of tool rotation: the shear across the finger reaches
+  about -7 N, against -0.4 to -0.8 N while the nut is running.
+- The nut ends 0.01 mm from the seat, upright, and neither turns nor moves after it is released.
+- 24 s of simulated time take about 135 s; no contact was dropped by the solver.
+
+**Touch against a fixed turn count.** The collar under the nut sets where it goes tight. The count of 800 deg
+is what the touch-stopped run needed at 35 mm:
+
+| Collar height | Stopped by touch | Stopped after 800 deg |
+|---|---|---|
+| 33 mm | seated, after 1162 deg; peak shear 5.5 N | **loose: 1.8 mm above the seat**; peak shear 1.9 N |
+| 35 mm | seated, after 803 deg; peak shear 7 to 8 N | seated; peak shear 8.0 N |
+| 37 mm | seated, after 444 deg; peak shear 9.4 N | seated, then **driven on: peak shear 29 N**, the tool turning about 300 deg further than the nut |
+
+**How the thread is simulated.** Thread geometry is NVIDIA's Factory M16 nut and bolt (IsaacGymEnvs, BSD
+3-Clause), downloaded at run time as Newton's `nut_bolt_sdf` example does, not copied into this repository.
+Contact between them uses mesh distance fields, which need CUDA, and Newton's own contact detection, so the
+task runs with `contact.model = "newton"` and not with the validated default. The nut is one body with two
+sets of collision shapes: a solid hexagonal prism for the pads and the stand, and the thread mesh for the bolt
+and the collar. A shape-pair filter keeps the two apart (`nut_scene.py`).
+
+Thread probes without the robot, the nut held upright and turned at 1 turn per second:
+
+- Friction 0.05, 0.1 and 0.2: the nut engages within the first half turn, then advances 2.0 mm per turn, stops
+  at the collar and stays there when let go.
+- Friction 0.01, as in Newton's example: the nut runs down on its own. The task uses 0.15.
+- Placed 0.5 mm or 1 mm off the axis, or tilted by 2 deg: it still threads on.
+- A bare torque on a free nut does not work: it flings the 33 g nut off the bolt. It has to be guided.
+
+**What is not real.**
+
+- **No perception.** The stand and the bolt are where the configuration says. The controller does not read the
+  simulator's nut pose, but it does not have to find anything either.
+- **Scripted, not learned.**
+- **Contact model.** `"newton"` with skin gains chosen for this task (`nut_config()`): the pad indents about 0.2 mm in
+  the 10 N grasp. Rigid gains had to be lowered for the 33 g nut, which jittered on its stand with the defaults.
+- **Thread.** Loose-fit meshes, friction 0.15, no preload model beyond contact stiffness: "tight" is the nut
+  meeting the collar, not a torque specification.
+- **Evidence.** One GPU, one day. The comparison is one run per cell.
+- **Stand-in.** `--thread none` replaces the bolt by a plain post and the seat by a spring. It exists to develop
+  and test the motion on a CPU; it says nothing about threads, and nothing holds that nut on its post after the
+  final release.
+- **One flagged reading.** When the fingers open, the readout's check for pulling forces fires for a single
+  sample (about -1 N with real threads on CUDA, -5.5 N with the stand-in on the CPU). The output clips it to
+  zero, as the contract says. The cause is not understood; the peg demo with the default contact model never
+  shows it.
 
 ## Versions
 
@@ -407,6 +490,7 @@ default lighting, flat-shaded dark arm).
 | `tactile_viz.py`, `video.py`, `render.py` | tactile panel, video assembly, scene rendering |
 | `phase_checks.py` | phase 0-3 checkpoints |
 | `contact_study.py` | bench scorecard for the three contact models (`notes/contact_models.md`) |
+| `nut_scene.py`, `nut_task.py`, `run_nut_demo.py` | nut-threading task: scene, controller, entry point |
 | `tests/` | T1-T10 |
 | `notes/` | contact-parameter findings; a MuJoCo Warp contact tie with a repro script |
 | `calib/xela_raw_calib.json` | placeholder raw-count calibration |

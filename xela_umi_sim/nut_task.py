@@ -378,7 +378,11 @@ def run_nut_episode(cfg: Config | None = None, record_frames: bool = True, max_t
     rot = quat_to_matrix(body_q[nut][3:7])
     tilt = math.degrees(math.acos(max(-1.0, min(1.0, float(rot[2, 2])))))
     seated = abs(nut_bottom - scene.seat_z) < 0.5e-3
-    success = bool(ctrl.tight is not None and seated and tilt < 2.0 and ctrl.done)
+    if nc.thread == "mesh":
+        success = bool(ctrl.tight is not None and seated and tilt < 2.0 and ctrl.done)
+    else:
+        # nothing holds the stand-in nut on its post once it is released, so only the sequence counts
+        success = bool(ctrl.tight is not None and ctrl.done)
     meta = {
         "task": "nut threading",
         "thread": nc.thread,
