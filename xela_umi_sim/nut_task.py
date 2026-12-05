@@ -114,6 +114,7 @@ class NutController:
         self.peak_shear = 0.0
         """Largest shear across the finger seen while turning, before the tight signal [N]."""
         self.tq: dict = {}
+        self.torque_pending = False
         self.ff_last = np.zeros(len(scene.arm_q))
         self.torque_result: dict | None = None
         self.q_ik = self.ik.solve(home, yaw_quat(0.0), iterations=200)
@@ -338,7 +339,12 @@ class NutController:
                     self._next("lift", True, detail)
                 else:
                     self.baseline = self.shear_along_gravity() + nc.push_target  # the nut rests on the thread now
-                    self._next("turn", True, detail)
+                    if self.torque_pending:
+                        self.torque_pending = False
+                        self._start_torque(t)
+                        self._next("torque", True, detail)
+                    else:
+                        self._next("turn", True, detail)
             elif elapsed >= 3.0:
                 self._next("lift" if phase == "close" else "turn", False, f"pad force {self.pad_force():.2f} N")
         elif phase == "lower":
@@ -367,8 +373,10 @@ class NutController:
                 self.events.append((t, "tight"))
                 detail = f"shear {shear:+.2f} N after {turned:.0f} deg (stroke {self.stroke + 1})"
                 if nc.torque_up:
-                    self._start_torque(t)
-                    self._next("torque", True, detail)
+                    # torque from a fresh grasp at the start of a stroke: the nut may still turn tens of degrees
+                    # while the shear builds, more than is left of the stroke when the nut goes tight
+                    self.torque_pending = True
+                    self._next("release", True, detail)
                 else:
                     self._next("tight", True, detail)
             elif not nc.tactile_stop and turned >= nc.blind_turn_deg:
@@ -383,14 +391,22 @@ class NutController:
                 else:
                     self._next("release", True, detail)
         elif phase == "release":
-            self.opening_cmd = nc.release_opening
-            self.grip_established = False
-            self.grip_ok_time = 0.0
-            if elapsed >= 0.5:
+            ease = nc.torque_relax_time if self.torque_pending else 0.0
+            if elapsed < ease:
+                # the nut has just gone tight: take the shear off before letting go
+                mag = self._tightening_sign() * self.torque_shear()
+                rate = float(np.clip(nc.torque_gain * (0.0 - mag), -nc.torque_max_rate, nc.torque_max_rate))
+                self.yaw = max(self.yaw - rate * self.dt, math.radians(-170.0))
+            else:
+                self.opening_cmd = nc.release_opening
+                self.grip_established = False
+                self.grip_ok_time = 0.0
+            if elapsed >= ease + 0.5:
+                self.return_from = self.yaw
                 self._next("return", self.pad_force() < 0.1, f"pad force {self.pad_force():.2f} N")
         elif phase == "return":
             s = min_jerk(elapsed / nc.return_time)
-            self.yaw = self.yaw_end + s * (self.yaw_start - self.yaw_end)
+            self.yaw = self.return_from + s * (self.yaw_start - self.return_from)
             if elapsed >= nc.return_time:
                 self._next("regrasp", True, "")
         elif phase == "torque":
