@@ -187,7 +187,13 @@ class NutController:
         self.grip_ok_time = self.grip_ok_time + self.dt if settled else 0.0
         return self.grip_ok_time >= 0.2
 
+    def tool_yaw(self) -> float:
+        """Yaw of the tool about world z [rad], from its closing axis (world +y at yaw 0)."""
+        closing = quat_to_matrix(self.sim.body_q()[self.scene.ee_body][3:7])[:, 1]
+        return math.atan2(-float(closing[0]), float(closing[1]))
+
     def _start_torque(self, t: float) -> None:
+        self.sim.set_impratio(self.nc.torque_impratio)
         body_q = self.sim.body_q()
         self.tq = {
             "step": "squeeze",
@@ -235,7 +241,7 @@ class NutController:
                 body_q = self.sim.body_q()
                 tq.update(step="hold", step_start=t, hold_start=t, reached=mag >= 0.95 * nc.torque_target_shear)
                 tq["nut_yaw0"] = body_yaw(body_q[self.scene.nut_body])
-                tq["tool_yaw0"] = body_yaw(body_q[self.scene.ee_body])
+                tq["tool_yaw0"] = self.tool_yaw()
                 self.events.append((t, "torque on"))
             elif tq["step"] == "hold":
                 tq["shear"].append(mag)
@@ -247,6 +253,7 @@ class NutController:
             self._grip(nc.torque_grip_force + s * (gc.grip_force - nc.torque_grip_force))
             rate = nc.torque_gain * ((1.0 - s) * nc.torque_target_shear - mag)
             if s >= 1.0:
+                self.sim.set_impratio(self.cfg.contact.impratio)
                 self._next("tight", self.torque_result["reached"], self.torque_result["detail"])
         rate = float(np.clip(rate, -nc.torque_max_rate, nc.torque_max_rate))
         if tq["step"] == "squeeze":
@@ -262,7 +269,7 @@ class NutController:
         body_q = self.sim.body_q()
         wrap = lambda a: (a + math.pi) % (2.0 * math.pi) - math.pi  # noqa: E731
         nut_turn = -math.degrees(wrap(body_yaw(body_q[self.scene.nut_body]) - tq["nut_yaw0"]))
-        tool_turn = -math.degrees(wrap(body_yaw(body_q[self.scene.ee_body]) - tq["tool_yaw0"]))
+        tool_turn = -math.degrees(wrap(self.tool_yaw() - tq["tool_yaw0"]))
         shear = np.abs(np.array(tq["shear"]))
         self.torque_result = {
             "reached": bool(tq["reached"]),
@@ -534,9 +541,6 @@ def nut_config() -> Config:
     con.force_impedance = 0.5
     con.skin_ke = 1000.0
     con.skin_kd = 40.0
-    # stiffer friction: at impratio 10 the pads creep about 2 deg/s on the flats under a 0.3 N m twist, at 100
-    # about 0.3 deg/s, so the torque can be held
-    con.impratio = 100.0
     # a stiffer gripper servo: with the default gain the squeeze tops out near 22 N, too little to torque the nut
     cfg.arm.gripper_kp = 8000.0
     cfg.arm.gripper_kd = 170.0

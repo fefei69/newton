@@ -514,6 +514,10 @@ class NutCfg:
     torque_max_wind_deg: float = 15.0
     """Furthest the tool may turn while winding up and holding [deg]; beyond it the pads are slipping, so the
     tool holds its angle instead of turning on."""
+    torque_impratio: float = 100.0
+    """MuJoCo ``impratio`` while torquing. At the task's 10 the soft friction model lets the pads creep about
+    2 deg/s on the flats under a 0.3 N m twist, so a large shear cannot be held; at 100, about 0.3 deg/s.
+    Using 100 for the whole task instead made the arm-held nut jam near the seat."""
     torque_relax_time: float = 0.5
     """Time to bring the shear and the grip force back down before letting go [s]."""
     blind_turn_deg: float = 800.0

@@ -95,7 +95,8 @@ It writes `outputs/nut_demo.mp4`, `outputs/nut_demo_log.npz` and `outputs/nut_de
 
 **The sequence.** Pick the nut from a stand, carry it over the bolt, lower it until it lands, then turn it
 300 deg per grasp: turn, let go, turn back, grasp again (the wrist turns +-180 deg, and 300 deg is a multiple of
-60 deg, so the flats line up again). Stop when the nut is tight, let go, retreat.
+60 deg, so the flats line up again). When the nut is tight, torque it: squeeze to 35 N, turn on until the shear
+across the finger reaches 15 N, hold that for 1 s, ease off. Then let go and retreat.
 
 **Where the pad decides** (sensing pad only, `nut_task.py`):
 
@@ -104,6 +105,8 @@ It writes `outputs/nut_demo.mp4`, `outputs/nut_demo_log.npz` and `outputs/nut_de
 | The nut has landed on the bolt | axial force: shear along gravity, relative to its value while the nut hangs free | at least 0.4 N for two samples |
 | How fast to follow the nut down the thread | the same axial force | the tool moves along the bolt to keep it at 0.5 N |
 | The nut is tight | shear across the finger | at least 4 N for two samples |
+| How far to turn while torquing | the same shear | the tool turns on until it reads 15 N, and holds it there for 1 s |
+| Which way tightening shows on the pad | the pad's position about the bolt | computed, not learned from the reading |
 
 With the pads on two opposite flats, a torque about the bolt axis is carried by the shear across the finger:
 measured on the CPU with a known torque on a hex part, that shear accounts for 94 % of the torque and the

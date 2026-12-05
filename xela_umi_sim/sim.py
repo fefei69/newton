@@ -8,6 +8,8 @@ export is deprecated in this Newton version.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import warp as wp
 
@@ -110,6 +112,16 @@ class Sim:
         """Set generalized forces by DOF index."""
         self._joint_f[qd_index] = value
         self.control.joint_f.assign(self._joint_f)
+
+    def set_impratio(self, value: float) -> None:
+        """Change MuJoCo's friction-to-normal impedance ratio during the run.
+
+        SolverMuJoCo reads ``impratio`` once when it is built. This writes the per-world value MuJoCo Warp reads
+        every step and forces the solver to rebuild its cached per-contact friction parameters, which depend on
+        it. Uses a private method of SolverMuJoCo; there is no public setter in this Newton version.
+        """
+        self.solver.mjw_model.opt.impratio_invsqrt.fill_(1.0 / math.sqrt(value))
+        self.solver._invalidate_contact_fast_path()
 
     def set_body_force(self, body: int, force=(0.0, 0.0, 0.0), torque=(0.0, 0.0, 0.0)) -> None:
         """Apply a constant world-frame force [N] at a body's centre of mass and a torque [N*m] until changed."""
