@@ -13,8 +13,9 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
   without it.
 - **A second task threads an M16 nut onto a bolt with real thread geometry** and stops by touch; see
   [Nut-threading task](#nut-threading-task). It needs CUDA and a contact model other than the validated default.
-- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02; all 24 tests last passed there on 2026-12-04,
-  before the stand-in's success rule and two test assertions were changed). The demo inserts
+- **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02). On 2026-12-05 the 6 nut-task tests passed there
+  with the final code, and the 18 peg and pad tests with the commit before the last nut-controller change (which
+  they do not use). On the CPU: 20 pass and the 4 that need CUDA are skipped. The demo inserts
   the peg and the tactile stop fires at 11.79 s, as on the CPU. CUDA runs are not bit-for-bit repeatable, so
   T9 uses a statistical check there; see [Validation results](#validation-results).
 - **Three render routes work.** The CPU node this was built on has no GPU and no EGL, so `outputs/demo.mp4` there
