@@ -219,9 +219,16 @@ class NutController:
         pad_velocity = np.array([radial[1], -radial[0], 0.0])  # (-z) x radial
         return 1.0 if self.cfg.sensor.sign_x * float(-pad_velocity @ r_ws[:, 0]) > 0.0 else -1.0
 
+    def _follow_thread(self) -> None:
+        """Move the tool along the bolt to keep the axial force on the pad at ``push_target``."""
+        nc = self.nc
+        feed = nc.feed_gain * (nc.push_target - self.axial_push())
+        self.pos[2] -= float(np.clip(feed, -nc.feed_max, nc.feed_max)) * self.dt
+
     def _torque_step(self, t: float) -> None:
         """Torque the seated nut: squeeze, turn on to the target shear, hold it, ease off."""
         nc, gc, tq = self.nc, self.gc, self.tq
+        self._follow_thread()  # the nut still advances a little, and settles into the seat under the torque
         in_step = t - tq["step_start"]
         mag = tq["sign"] * self.torque_shear()  # shear in the tightening direction [N]
         rate = 0.0
@@ -333,8 +340,7 @@ class NutController:
             s = min_jerk(elapsed / nc.stroke_time)
             self.yaw = self.yaw_start + s * (self.yaw_end - self.yaw_start)
             # follow the nut down the thread: keep a small axial force on the pad
-            feed = nc.feed_gain * (nc.push_target - self.axial_push())
-            self.pos[2] -= float(np.clip(feed, -nc.feed_max, nc.feed_max)) * self.dt
+            self._follow_thread()
             shear = self.torque_shear()
             self.peak_shear = max(self.peak_shear, abs(shear))
             self.count = self.count + 1 if abs(shear) >= nc.tight_shear else 0

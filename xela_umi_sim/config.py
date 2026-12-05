@@ -511,9 +511,10 @@ class NutCfg:
     torque_squeeze_time: float = 0.4
     """Time to raise the grip force to ``torque_grip_force`` before turning on [s]."""
     torque_wind_timeout: float = 2.0
-    torque_max_wind_deg: float = 15.0
-    """Furthest the tool may turn while winding up and holding [deg]; beyond it the pads are slipping, so the
-    tool holds its angle instead of turning on."""
+    torque_max_wind_deg: float = 60.0
+    """Furthest the tool may turn while winding up and holding [deg]. The nut can still turn a little after the
+    tight signal (14 deg in one run) before the shear builds; far beyond that the pads would be slipping, so
+    the tool holds its angle instead of turning on."""
     torque_impratio: float = 100.0
     """MuJoCo ``impratio`` while torquing. At the task's 10 the soft friction model lets the pads creep about
     2 deg/s on the flats under a 0.3 N m twist, so a large shear cannot be held; at 100, about 0.3 deg/s.
