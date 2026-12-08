@@ -6,8 +6,8 @@ that the CPU contact pipeline cannot resolve, so they are force laws on the cap,
 start of every physics step (a :attr:`xela_umi_sim.sim.Sim.step_hooks` entry):
 
 * **centring**, every kind: a cap within 2 mm of the base axis whose skirt reaches over the neck (its bottom
-  less than the skirt's depth above the landing height) is drawn onto the axis by a stiff radial spring, the
-  stand-in for the skirt riding on the neck (both are drawn only);
+  less than the skirt's depth above the landing height) is drawn onto the axis by a stiff radial spring and held
+  upright by a tilt spring, the stand-in for the skirt riding on the neck (both are drawn only);
 * **the neck's top**, thread and snap: a cap over the neck but too far off the axis to engage rests on the
   landing height instead of passing through the drawn neck (a twist-lock's lugs rest on its slot ring);
 
@@ -104,12 +104,18 @@ class CapMechanism:
             if offset <= cc.neck_radius + cc.skirt_radius and bottom < sc.land_z:
                 # off the axis, the cap rests on the neck's top
                 force[2] += max(-cc.axial_ke * (bottom - sc.land_z) - cc.axial_kd * vz, 0.0)
+        tilt = (0.0, 0.0)
         if skirt_on or self.engaged or self.snapped:
-            # every cap's skirt centres it on the base's neck, and the thread or the latch keeps it there
+            # every cap's skirt centres it on the base's neck and keeps it upright, and the thread or the latch
+            # keeps it there
             force[0] += -cc.radial_ke * dx - cc.radial_kd * float(qd[0])
             force[1] += -cc.radial_ke * dy - cc.radial_kd * float(qd[1])
+            # the cap's axis in the world (quaternion x, y, z, w); the torque turns it back towards +z
+            x, y, z, w = (float(v) for v in q[3:7])
+            ax, ay = 2.0 * (x * z + w * y), 2.0 * (y * z - w * x)
+            tilt = (cc.tilt_ke * ay - cc.tilt_kd * float(qd[3]), -cc.tilt_ke * ax - cc.tilt_kd * float(qd[4]))
         self.force, self.torque = force, torque
-        sim.set_body_force(self.body, force=tuple(force), torque=(0.0, 0.0, torque))
+        sim.set_body_force(self.body, force=tuple(force), torque=(tilt[0], tilt[1], torque))
 
     # ------------------------------------------------------------------ thread
     def _thread(self, sim, near, bottom, vz, dyaw, held, spin) -> tuple[np.ndarray, float]:

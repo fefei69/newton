@@ -601,6 +601,10 @@ class CapCfg:
     radial_ke: float = 2.0e4
     """Centring stiffness of a seated or engaged coded mechanism [N/m]."""
     radial_kd: float = 20.0
+    tilt_ke: float = 1.0
+    """Stiffness keeping a cap upright while its skirt is over the neck [N m/rad]: a 1 N knock on the grip's edge
+    tilts it about 0.7 deg."""
+    tilt_kd: float = 1.4e-3
     axial_ke: float = 2.0e4
     """Stiffness of the coded supports along the axis [N/m] (thread flank, snap ramp floor)."""
     axial_kd: float = 20.0
