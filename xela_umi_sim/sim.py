@@ -9,6 +9,7 @@ export is deprecated in this Newton version.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 import warp as wp
@@ -47,7 +48,8 @@ class Sim:
             use_mujoco_contacts=con.use_mujoco_contacts,
             save_to_mjcf=save_to_mjcf,
         )
-        self.readout = XelaReadout(model, scene.pads, cfg)
+        # a scene without pads (the cap task's mechanism bench) has no readout; its tactile sample stays zero
+        self.readout = XelaReadout(model, scene.pads, cfg) if scene.pads else None
 
         if con.use_mujoco_contacts:
             # MuJoCo detects contacts; the buffer only has to hold what the solver exports.
@@ -71,7 +73,12 @@ class Sim:
         else:
             self.pipeline = newton.CollisionPipeline(model, soft_contact_max=0, rigid_contact_max=con.nconmax)
         self.contacts = self.pipeline.contacts()
-        self.observables = self.solver.observables(kinds=self.readout.solver_observable_kinds, contacts=self.contacts)
+        kinds = (
+            self.readout.solver_observable_kinds
+            if self.readout is not None
+            else frozenset({newton.solvers.SolverBase.ObservableKind.CONTACT_F})
+        )
+        self.observables = self.solver.observables(kinds=kinds, contacts=self.contacts)
 
         self.state_0 = model.state()
         self.state_1 = model.state()
@@ -92,6 +99,8 @@ class Sim:
         """Latest tactile sample."""
         self.tactile_time = 0.0
         self.tactile_samples = 0
+        self.step_hooks: list[Callable[[Sim], None]] = []
+        """Called at the start of every step, before the forces are applied (the cap task's coded mechanisms)."""
 
     @property
     def time(self) -> float:
@@ -129,6 +138,12 @@ class Sim:
         self._body_f[body, 3:] = torque
         self._body_f_active = bool(np.any(self._body_f))
 
+    def add_body_force(self, body: int, force=(0.0, 0.0, 0.0), torque=(0.0, 0.0, 0.0)) -> None:
+        """Add to the world-frame force [N] and torque [N*m] set by :meth:`set_body_force`."""
+        self._body_f[body, :3] += force
+        self._body_f[body, 3:] += torque
+        self._body_f_active = bool(np.any(self._body_f))
+
     def set_configuration(self, q: dict[int, float]) -> None:
         """Teleport joints (by ``joint_q`` index) to new values at rest and point their targets there."""
         joint_q = self.state_0.joint_q.numpy()
@@ -143,6 +158,8 @@ class Sim:
     # ------------------------------------------------------------------ stepping
     def step(self) -> bool:
         """Advance one physics step. Returns True when a new tactile sample was taken."""
+        for hook in self.step_hooks:
+            hook(self)
         self.state_0.clear_forces()
         if self._body_f_active:
             self.state_0.body_f.assign(self._body_f)
@@ -164,6 +181,8 @@ class Sim:
 
     def sample_tactile(self) -> np.ndarray:
         """Read the sensor(s) for the last step: ``(n_sensors, 16, 3)`` float32 [N]."""
+        if self.readout is None:
+            return self.tactile
         self.tactile = self.readout.read(self.contact_state, self.contacts, self.observables)
         self.tactile_time = self.time
         self.tactile_samples += 1

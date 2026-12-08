@@ -551,6 +551,150 @@ class NutCfg:
 
 
 @dataclass
+class CapCfg:
+    """Cap task: close a cap whose fastening is hidden. It may screw on (right- or left-hand thread), lock with a
+    twist (clockwise or counter-clockwise) or snap on. Every cap has the same grip, skirt, mass and landing height,
+    and every base the same visible neck, so nothing tells the types apart until the cap is pushed or turned.
+
+    The twist-lock is contact geometry (lugs in L-shaped slots). The thread and the snap are force laws applied to
+    the cap every step (``cap_mechanism.py``), like the nut task's CPU stand-in; the pad still reads the solver's
+    contact forces between the fingers and the cap. Runs on the CPU with ``contact.model = "newton"``.
+    """
+
+    # --- the cap (the same for every type)
+    grip_across_flats: float = 0.024
+    grip_height: float = 0.013
+    mass: float = 0.040
+    skirt_radius: float = 0.011
+    """Outer radius of the skirt below the grip [m]: inside the 12 mm at which the pads grip the flats."""
+    skirt_depth: float = 0.003
+    """How far the skirt reaches below the grip [m]. Drawn only; a twist-lock cap's lugs sit inside it."""
+    color: tuple[float, float, float] = (0.85, 0.47, 0.20)
+    grip_mu: float = 0.8
+
+    # --- pick stand
+    stand_xy: tuple[float, float] = (0.26, -0.07)
+    """Pick stand position relative to the arm base axis [m]."""
+    stand_size: tuple[float, float, float] = (0.030, 0.030, 0.015)
+    stand_post_radius: float = 0.006
+    """Post the cap rests on: narrower than the lugs, so a twist-lock cap stands on its grip like the others."""
+    stand_post_height: float = 0.005
+
+    # --- base
+    base_xy: tuple[float, float] = (0.27, 0.04)
+    """Base axis relative to the arm base axis [m]."""
+    seat_height: float = 0.035
+    """Top of the neck above the table [m]: where a closed cap's grip face rests."""
+    neck_radius: float = 0.0085
+    block_radius: float = 0.016
+    block_below_seat: float = 0.008
+    """Depth of the base block's top below the seat [m]: clear of the fingertips when the cap is closed."""
+    land_height: float = 0.003
+    """Height above the seat at which every cap first rests on its base [m]: the thread's start, the rim of
+    a twist-lock, the lip of a snap. Closing the cap takes it down by this much."""
+    base_color: tuple[float, float, float] = (0.25, 0.45, 0.75)
+    stand_color: tuple[float, float, float] = (0.35, 0.35, 0.38)
+
+    # --- coded mechanisms (thread and snap)
+    engage_radius: float = 0.002
+    """Off-axis distance within which the coded mechanisms act on the cap [m]."""
+    radial_ke: float = 2.0e4
+    """Centring stiffness of a seated or engaged coded mechanism [N/m]."""
+    radial_kd: float = 20.0
+    axial_ke: float = 2.0e4
+    """Stiffness of the coded supports along the axis [N/m] (thread flank, snap ramp floor)."""
+    axial_kd: float = 20.0
+    pitch: float = 0.002
+    """Thread pitch [m]: 1.5 turns from landing to seat."""
+    thread_engage_deg: float = 20.0
+    """Turn in the closing direction after which the thread holds the cap both ways [deg]."""
+    thread_drag: float = 0.006
+    """Running torque of the thread [N m]."""
+    thread_drag_speed: float = 0.3
+    """Spin at which the running torque is reached [rad/s] (it fades to zero at rest)."""
+    seat_stiffness: float = 10.0
+    """Torque per radian of closing turn past the seat [N m/rad] (as the nut's stand-in)."""
+    seat_damping: float = 0.01
+    seat_max_torque: float = 1.0
+    click_depth: float = 0.0022
+    """Snap: depth below the landing height at which the latch passes the lip [m]."""
+    snap_preload: float = 1.0
+    """Snap: resisting force as the latch starts up the ramp [N]."""
+    snap_peak_range: tuple[float, float] = (5.0, 8.0)
+    """Snap: range of the force needed to snap it on [N] (drawn per episode)."""
+    snap_pull_in: float = 0.5
+    """Snap: force with which the latch pulls the cap onto the seat after the click [N]."""
+    snap_release_force: float = 30.0
+    """Snap: pull that tears a snapped cap off [N]."""
+
+    # --- twist-lock (contact geometry)
+    lugs: int = 3
+    lug_inner_radius: float = 0.0075
+    lug_outer_radius: float = 0.0100
+    lug_width: float = 0.0025
+    lug_height: float = 0.0015
+    core_radius: float = 0.0068
+    teeth_outer_radius: float = 0.0085
+    slot_width: float = 0.004
+    lock_deg: float = 30.0
+    """Turn from the slot to the end stop [deg]."""
+    rim_thickness: float = 0.001
+    """Thickness of the rim over the groove [m]; a locked lug sits 0.5 mm under it."""
+    teeth_depth: float = 0.004
+    """How far the teeth reach below the seat [m]."""
+    tooth_segment_deg: float = 6.0
+    seam_overlap: float = 0.0003
+    """Overlap of neighbouring slot-ring boxes [m]; without it a sliding lug catches on the seams."""
+    lock_mu: float = 0.3
+    lock_ke: float = 1.0e6
+    """Stiffness of the lug and slot contacts [N/m per contact point]. On the bench, 2e4 to 1e7 all hold the cap
+    within 0.1 mm of the rim under a 7 N push."""
+    lock_kd: float = 1.0e3
+
+    # robot skills (the grip is the nut's hexagon, so the grasp and follow settings are the nut task's)
+    grasp_above_bottom: float = 0.0123
+    """Height of the tool centre point above the cap's grip face when grasping [m]."""
+    approach_height: float = 0.050
+    lift_height: float = 0.050
+    place_clearance: float = 0.005
+    """Height of the cap's lugs or grip face above the landing height after the carry [m]."""
+    lower_speed: float = 0.004
+    lower_max: float = 0.015
+    land_push: float = 0.4
+    """Axial force on the pad that counts as landed [N]."""
+    follow_push: float = 1.0
+    """Axial force the tool keeps on the cap while turning it [N]."""
+    feed_gain: float = 0.004
+    """Tool feed per unit axial-force error [m/s per N]."""
+    feed_max: float = 0.004
+    follow_slack: float = 0.001
+    """Largest lead of the commanded tool height over the measured one while following [m]."""
+    force_slack: float = 0.010
+    """The same for the push and the pull tests: the arm yields about 1.5 N per mm of lead."""
+    force_grip: float = 20.0
+    """Grip force during the push and the pull tests [N]; at 10 N the cap slips through the fingers."""
+    release_opening: float = 0.034
+    turn_rate_deg: float = 60.0
+    """Tool turning speed [deg/s]."""
+    wrist_limit_deg: float = 170.0
+    """Largest tool yaw either way [deg]."""
+    hard_stop_shear: float = 4.0
+    """Shear across the finger, in the turning direction, that counts as a hard stop or as tight [N]."""
+    stop_samples: int = 2
+    lost_support: float = 0.3
+    """Fraction of the follow force below which the cap counts as having dropped while turning."""
+    push_max: float = 10.0
+    """Largest axial force of the push test [N]."""
+    push_ramp_time: float = 1.5
+    pull_force: float = 3.0
+    retreat_height: float = 0.060
+
+    phase_names: tuple[str, ...] = (
+        "home", "move", "grasp", "release", "lower", "push", "twist", "pull", "torque", "retreat", "done",
+    )  # fmt: skip
+
+
+@dataclass
 class VideoCfg:
     """Video layout (Demo task and video spec)."""
 
@@ -637,6 +781,7 @@ class Config:
     gripper: GripperCfg = field(default_factory=GripperCfg)
     demo: DemoCfg = field(default_factory=DemoCfg)
     nut: NutCfg = field(default_factory=NutCfg)
+    cap: CapCfg = field(default_factory=CapCfg)
     video: VideoCfg = field(default_factory=VideoCfg)
     taxel_order: tuple[int, ...] = TAXEL_ORDER
     device: str | None = None
