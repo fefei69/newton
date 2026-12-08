@@ -79,4 +79,10 @@ empty folder outside the repository, so it finds no memory, CLAUDE.md or AGENTS.
   harness loop, the MCP server lists exactly these tools over stdio, and the Claude Code command is restricted.
 - The scripted policy through the tools closes all five classes at seed 2 and names each correctly, in 6 to
   11 calls and 16 to 33 s of simulated time (1.7 to 2.6 min of CPU per episode).
+- A whole episode through the MCP server over stdio (the scripted policy as the client, thread-ccw): closed,
+  answer correct, log read back as `claude_code_agent.py` reads it. The longest call took 28 s of wall time.
+- Orders the expert never uses: after a loose cap's pull test, a wrong-way twist shows the same 0.16 mm descent
+  as a fresh probe (no fake thread signature); pulls of 2 and 4 N and a 2 N push behave as described.
+- The API request was built offline against the installed SDK (a mock transport answered 400): the parameters
+  are accepted and an API error comes back as an exception, not as a silent stop.
 - **No episode with Claude has run yet**, through either route: both need credentials and are billed.

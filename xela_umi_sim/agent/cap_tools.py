@@ -89,7 +89,7 @@ TOOL_SPECS: list[dict] = [
         "input_schema": {
             "type": "object",
             "properties": {
-                "max_force_n": {"type": "number", "description": "Largest push [N], 1 to 15. Default 10."},
+                "max_force_n": {"type": "number", "description": "Largest push [N], 2 to 10. Default 10."},
             },
             "additionalProperties": False,
         },
@@ -99,9 +99,9 @@ TOOL_SPECS: list[dict] = [
         "description": (
             "Turn the held cap while pressing it down gently (1 N). Stops at the first of: a hard stop (the "
             "shear on the pad reaches 4 N), a drop (the cap loses its support and sinks; only with "
-            "stop_on_drop), the angle max_deg, or the wrist limit. Reports how far it turned, how far the "
-            "tool went down while turning (a thread advances about 2 mm per turn), the peak shear and why it "
-            "stopped."
+            "stop_on_drop), the angle max_deg, the wrist limit, or a timeout (the turn took too long). Reports "
+            "how far it turned, how far the tool went down while turning (a thread advances about 2 mm per "
+            "turn), the peak shear, why it stopped, and how often it paused to check for a drop."
         ),
         "input_schema": {
             "type": "object",
@@ -130,13 +130,14 @@ TOOL_SPECS: list[dict] = [
     {
         "name": "pull_test",
         "description": (
-            "Raise the tool to pull up on the cap with force_n, then ease off. A cap that holds lets the tool "
-            "rise less than about 1 mm and resists with the full pull; a loose one comes up with the tool (the "
-            "test stops at 2 mm). A cap on its thread holds even before it is tight."
+            "Raise the tool to pull up on the cap with force_n, then lower it back to where it started and ease "
+            "off. A cap that holds lets the tool rise less than about 1 mm and resists with the full pull; a "
+            "loose one comes up with the tool (the test stops at 2 mm) and is set back down. A cap on its thread "
+            "holds even before it is tight."
         ),
         "input_schema": {
             "type": "object",
-            "properties": {"force_n": {"type": "number", "description": "Pull [N], 2 to 5. Default 3."}},
+            "properties": {"force_n": {"type": "number", "description": "Pull [N], 2 to 4. Default 3."}},
             "additionalProperties": False,
         },
     },
@@ -234,6 +235,8 @@ class CapToolbox:
             result = getattr(self, f"_{name}")(**args)
         except ToolError as error:
             result = {"error": str(error)}
+        except Exception as error:  # a skill failed: report it, keep the episode and its log alive
+            result = {"error": f"the robot failed: {type(error).__name__}: {error}"}
         self.calls.append({**record, "result": result})
         if not self.done:
             result["sim_time_s"] = round(self.session.sim.time, 2)
@@ -291,7 +294,7 @@ class CapToolbox:
 
     def _push(self, max_force_n: float = 10.0) -> dict:
         self._need_cap_on_base()
-        return self._skill(Push(self._number(max_force_n, "max_force_n", 1.0, 15.0)))
+        return self._skill(Push(self._number(max_force_n, "max_force_n", 2.0, 10.0)))
 
     def _twist(self, direction: str, max_deg: float, stop_on_drop: bool = True) -> dict:
         self._need_cap_on_base()
@@ -309,7 +312,7 @@ class CapToolbox:
 
     def _pull_test(self, force_n: float = 3.0) -> dict:
         self._need_cap_on_base()
-        return self._skill(PullTest(self._number(force_n, "force_n", 2.0, 5.0)))
+        return self._skill(PullTest(self._number(force_n, "force_n", 2.0, 4.0)))
 
     def _get_state(self) -> dict:
         r = self.session.robot

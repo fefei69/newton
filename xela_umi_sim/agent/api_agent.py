@@ -67,7 +67,8 @@ def validate(name: str, args) -> str | None:
 
 # ---------------------------------------------------------------------------- the loop
 def run_episode(box: CapToolbox, call_model: Callable[[list], object], max_turns: int = 60,
-                max_nudges: int = 2, log: Callable[[str], None] = print) -> list:  # fmt: skip
+                max_nudges: int = 2, log: Callable[[str], None] = print,
+                conversation: list | None = None) -> list:  # fmt: skip
     """Drive one episode: ask ``call_model`` for the next turn, run its tool calls on ``box``, repeat.
 
     Args:
@@ -78,11 +79,13 @@ def run_episode(box: CapToolbox, call_model: Callable[[list], object], max_turns
         max_turns: Model calls allowed.
         max_nudges: Times Claude may stop without calling ``finish`` before the harness gives up.
         log: Where to print progress.
+        conversation: A list to fill with the conversation as it goes (so a caller keeps it if this raises).
 
     Returns:
         The conversation.
     """
-    messages: list = [{"role": "user", "content": FIRST_MESSAGE}]
+    messages: list = conversation if conversation is not None else []
+    messages.append({"role": "user", "content": FIRST_MESSAGE})
     nudges = 0
     for _turn in range(max_turns):
         response = call_model(messages)
@@ -288,20 +291,24 @@ def main(argv: list[str] | None = None) -> int:
         call = scripted_caller()
     t0 = time.perf_counter()
     print(f"cap {args.cap} seed {args.seed}, policy {args.policy}")
-    messages = run_episode(box, call)
-    result = box.result()
+    messages: list = []
     tag = f"{args.cap}_s{args.seed}_{args.policy}"
-    box.save(
-        args.output_dir / f"{tag}.json",
-        {
-            "route": "api",
-            "policy": args.policy,
-            "model": args.model if args.policy == "claude" else None,
-            "usage": usage,
-            "messages": [{"role": m["role"], "content": _plain(m["content"])} for m in messages],
-            "wall_time": round(time.perf_counter() - t0, 1),
-        },
-    )
+    try:
+        messages = run_episode(box, call, conversation=messages)
+    finally:
+        # save whatever happened, even if the API or the loop failed part way: the calls may have been paid for
+        box.save(
+            args.output_dir / f"{tag}.json",
+            {
+                "route": "api",
+                "policy": args.policy,
+                "model": args.model if args.policy == "claude" else None,
+                "usage": usage,
+                "messages": [{"role": m["role"], "content": _plain(m["content"])} for m in messages],
+                "wall_time": round(time.perf_counter() - t0, 1),
+            },
+        )
+    result = box.result()
     v = result["verdict"]
     print(
         f"closed {result['closed']} (answer {result['answer']['cap_kind']}, correct {result['answer_correct']}); "

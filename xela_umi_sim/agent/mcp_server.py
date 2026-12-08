@@ -77,7 +77,7 @@ def build_server(cap: str, seed: int, log: Path | None, max_calls: int = 40, dev
 
     @server.tool(description=doc("push"))
     def push(max_force_n: float | None = None) -> str:
-        """max_force_n: largest push [N], 1 to 15 (default 10)."""
+        """max_force_n: largest push [N], 2 to 10 (default 10)."""
         return call("push", max_force_n=max_force_n)
 
     @server.tool(description=doc("twist"))
@@ -91,7 +91,7 @@ def build_server(cap: str, seed: int, log: Path | None, max_calls: int = 40, dev
 
     @server.tool(description=doc("pull_test"))
     def pull_test(force_n: float | None = None) -> str:
-        """force_n: pull [N], 2 to 5 (default 3)."""
+        """force_n: pull [N], 2 to 4 (default 3)."""
         return call("pull_test", force_n=force_n)
 
     @server.tool(description=doc("get_state"))
