@@ -13,6 +13,10 @@ the pad feels the peg land on the bottom. The tactile output has the real sensor
   without it.
 - **A second task threads an M16 nut onto a bolt with real thread geometry** and stops by touch; see
   [Nut-threading task](#nut-threading-task). It needs CUDA and a contact model other than the validated default.
+- **A third task closes a cap whose fastening is hidden** (a thread either way, a twist-lock either way, or a
+  snap; all look alike) by deciding each move from touch. It runs on the CPU. The strategy that reads the touch
+  reports closes all five classes; no fixed script closes more than three. See [Cap task](#cap-task). Its 17
+  tests pass on the CPU (21 min).
 - **CUDA was run on one machine** (NVIDIA L40S, driver 610.43.02). On 2026-12-05 the 6 nut-task tests passed there
   with the final code, and the 18 peg and pad tests with the commit before the last nut-controller change (which
   they do not use). On the CPU: 20 pass and the 4 that need CUDA are skipped. The demo inserts
@@ -200,6 +204,130 @@ Thread probes without the robot, the nut held upright and turned at 1 turn per s
   sample (-5.5 N) at the moment the fingers open after the first stroke. The CUDA test run logged two such
   messages (-0.003 N and -1.0 N) that were not traced to a test; that run also covered the peg tests and the
   stand-in. The output clips these to zero, as the contract says. The cause is not understood.
+
+## Cap task
+
+A third task, added after the nut: close a cap whose fastening is hidden. Here the next move depends on what
+the robot feels, which is not true of the peg or the nut. Each cap is one of five classes, and all of them look
+the same:
+
+| Class | How it closes |
+|---|---|
+| `thread-cw`, `thread-ccw` | right- or left-hand thread, 2 mm pitch, 1.5 turns down to the seat |
+| `twist-cw`, `twist-ccw` | three lugs drop into L-shaped slots, then turn 30 deg under a rim to an end stop |
+| `snap` | push past a latch: the force rises to a peak of 5 to 8 N, then gives way with a click |
+
+```bash
+python xela_umi_sim/run_cap_demo.py --cap twist-ccw                         # expert strategy, with video
+python xela_umi_sim/run_cap_demo.py --cap thread-cw --strategy push+turn-ccw --no-video
+python xela_umi_sim/run_cap_demo.py --table --device cpu                    # every strategy x every class
+python xela_umi_sim/cap_bench.py                                            # the fastenings without the arm
+```
+
+Every cap has the same hexagonal grip (the nut's, 24 mm across flats), skirt, mass (40 g) and landing height
+(3 mm above the seat). Every base has the same visible neck. The slot angle and the snap force are drawn from
+a seed.
+
+**What is geometry and what is a force law.** The grip, the seat and the twist-lock's slots are contact
+geometry. The lugs and the slot ring are invisible collision shapes with their own stiff material; a shape-pair
+filter lets the lugs touch only the slot ring. Everything else is a force law on the cap, evaluated from its
+pose at the start of every physics step (`cap_mechanism.py`, through `Sim.step_hooks`). Thread geometry needs the
+mesh distance fields of the nut task, and those need CUDA. The laws:
+
+- **Centring, every kind.** A cap within 2 mm of the base axis whose skirt reaches over the neck (its bottom
+  less than the 3 mm skirt depth above the landing height) is drawn onto the axis by a radial spring (2e4 N/m)
+  and held upright by a tilt spring (1 N m/rad). They stand in for the skirt riding on the neck; both are drawn
+  only, because a solid neck would block the lugs. Without the radial spring the arm put the twist-lock cap
+  1.5 mm off the axis, and its lugs caught on the slot ring's core; without the tilt spring a loose thread cap
+  let go on the neck tipped over by 12 to 14 deg.
+- **The neck's top, thread and snap.** A cap over the neck but more than 2 mm off the axis rests at the landing
+  height (a twist-lock's lugs rest on the slot ring). Without it, a loose cap the fingers knocked aside when
+  letting go fell through the drawn neck onto the seat.
+
+- **Thread.** The cap rests on the thread's start. Turned the closing way it engages after 20 deg; from then on
+  a stiff axial spring (2e4 N/m) holds it on the helix both ways, and a running torque of 0.006 N m opens it.
+  At the seat a torsional spring (10 N m/rad, at most 1 N m) stands in for the clamp load. As in the nut task's
+  CPU stand-in, that spring and the running torque act only while the pad feels more than 1 N. A cap that
+  nobody holds is kept from turning by damping, the stand-in for thread friction. Turned the wrong way, the cap
+  only rides on the start.
+- **Snap.** Pushed down, the cap meets a ramp whose force rises from 1 N to the peak over 2.2 mm. Past that it
+  clicks, a 0.5 N force draws it onto the seat, and the latch holds against pulls of up to 30 N.
+- The pad never reads these forces. It reads the solver's contacts between the fingers and the cap, which carry
+  them.
+
+**Robot skills** (`cap_skills.py`). Each skill runs until its own stop condition and reports what it felt.
+They read only the joint state (and from it the tool pose), the pad, their own commands and the calibrated
+fixture positions (pick stand, base axis, seat height). They never read the cap's pose or its class. A test
+parses `cap_skills.py` and the strategy functions in `cap_task.py` to check this.
+
+| Skill | Stops when | Reports |
+|---|---|---|
+| `pick`, `carry_to_base` | the move ends | tool error |
+| `LowerUntilContact` | the axial force reaches 0.4 N | travel; estimated height of the cap above the seat |
+| `Push` | the force gives way (click), or after a ramp to 10 N | click or not, peak force, descent |
+| `Twist(direction, max_deg)` | hard stop (4 N of shear in the turning direction), drop, angle or wrist limit | angle turned, descent, peak shear |
+| `Regrasp(direction)` | grip settled | let go, turn back by a multiple of 60 deg, grip again |
+| `PullTest` | the pull reaches 3 N for 1.5 s, or the tool has risen 2 mm | lift, peak pull, held |
+| `EaseOff`, `Release`, `retreat` | - | - |
+
+The axial force is the pad's shear along gravity relative to a zero: the cap hanging free after the pick, or
+resting on the base after a fresh grasp. The push and the pull test squeeze to 20 N; at 10 N the cap slips
+through the fingers. Even at 20 N it slips about 0.3 mm in a 10 N push, and the zero is then off by about 1 N, so
+the push test ends by easing the force off, letting go and grasping again. The push test, the regrasp and the
+pull test ease the force off before the fingers open: otherwise the arm's stored push drops the tool about
+1.4 mm and shoves the cap aside. They ease to the pad's zero, which can itself be off, so the tool can still
+jump a millimetre or two when the fingers open; the centring keeps the cap in place.
+
+The zero can still be off by a newton or two after a regrasp (a free 40 g cap once read a 2.3 N pull), so no
+decision rests on the absolute reading. The pull test raises the tool at 4 mm/s and measures the pull from the
+reading at its own start, after the squeeze has settled; it stops raising at 3 N or after 2 mm. Fastened caps
+let the tool rise 0.2 to 0.6 mm at a 3.1 to 3.2 N pull; a thread turned the wrong way came up the full 2 mm. A
+cap on its thread holds even before it is tight, so the test tells loose from caught, not tight from loose.
+While twisting, a drop is judged against the reading's own level over the last half second: an absolute
+threshold made a 2 N zero error pause the turn every cycle.
+
+A click is the tool surging down faster than its feed can move it (0.4 mm in 40 ms). A drop while twisting:
+the support goes, or the tool sinks faster than a thread could draw it (0.15 mm in 0.1 s). The turn then
+pauses, because a slot is only about 10 deg wider than a lug; if the tool sinks 0.5 mm the cap has dropped,
+otherwise the turn goes on after 0.5 s. Without the pause the probe rode over the first slot it met.
+
+**Expert strategy** (`cap_task.expert_strategy`), a decision tree over the reports:
+
+1. Pick the cap, carry it over the base and lower it until it lands. If it lands at the seat, its lugs went
+   straight into the slots: a twist-lock.
+2. Push up to 10 N. A click means a snap, and the snap is closed.
+3. Otherwise twist clockwise up to 150 deg, pressing with 1 N:
+   - the cap drops: a twist-lock. Turn on to the stop. A stop within 20 deg means the wrong way, so turn the
+     other way to the stop.
+   - the cap advances (at least 0.3 mm): a thread. Regrasp and run it down until it goes tight.
+   - nothing: do the same counter-clockwise, up to 300 deg.
+4. Pull with 3 N, let go, retreat.
+
+**Scoring** (`cap_hidden.verify`, from the true state, after the robot has let go). The cap must be on the axis
+within 1 mm, upright within 3 deg, within 0.4 mm of the seat, and fastened. Fastened means: a thread tightened
+to at least 0.08 N m at the seat and not backed off by more than 5 deg since; a twist-lock at least 18 deg
+past its slot; a snap clicked.
+
+**Does the task need touch?** Every strategy on every class (`run_cap_demo.py --table`, seed 2, CPU). The
+fixed scripts run the same pick, carry and landing, then their steps blind, then the pull test; the expert
+decides each step from the reports.
+
+| strategy | thread-cw | thread-ccw | twist-cw | twist-ccw | snap | closed |
+|---|---|---|---|---|---|---|
+| expert | yes | yes | yes | yes | yes | 5/5 |
+| push | no | no | no | no | yes | 1/5 |
+| turn-cw | yes | no | yes | no | no | 2/5 |
+| turn-ccw | no | yes | no | yes | no | 2/5 |
+| push+turn-cw | yes | no | yes | no | yes | 3/5 |
+| push+turn-ccw | no | yes | no | yes | yes | 3/5 |
+| push+turn-cw+turn-ccw | no | yes | no | yes | yes | 3/5 |
+| push+turn-ccw+turn-cw | yes | no | yes | no | yes | 3/5 |
+
+A fixed script closes at most three of the five: the classes of its last turning direction, and the snap if
+it pushes. Turning both ways does not help, because the second pass undoes the first: it unscrews a thread
+tightened the other way, and turns a locked twist-lock back out from under its rim. Only the strategy that
+reads the touch reports closes all five. An expert episode takes 16 to 31 s of simulated time and 1 to 2.5 min on the CPU;
+the two-pass scripts take up to 52 s and 5.5 min.
 
 ## Versions
 
@@ -407,6 +535,11 @@ The handover asked that nothing else change silently, so here is everything that
   points, so a taxel that overlaps the peg by a sliver carries a full share; aiming for the 0.2 mm gap would need
   0.1 mm positioning. Three rows still load and the fourth stays at zero.
 
+**Added tasks.** The nut and cap tasks are not in the handover. In the cap task the thread, the snap and the
+skirt over the neck (centring, upright, rest on the neck's top) are force laws on the cap, not geometry; the
+twist-lock's slots are contacts. The verifier reads the true state, which no skill does. Details and numbers
+are under [Cap task](#cap-task).
+
 **Tests and video:**
 
 - T3 and T5 place the box with a 0.05 rad yaw, to avoid a contact-generation tie
@@ -442,6 +575,12 @@ and later fixes are separate commits.
 - **The peg moves about 0.2 mm in the hand at lift-off and again during transport** (along sensor x, with
   almost no x shear). The lift-off part matches the arm sagging sideways while the peg still touches the table.
   The transport part is unexplained. The alignment correction hides it.
+- **The cap task's thread, snap and skirt are force laws, not geometry** (only the twist-lock's slots are
+  contacts); see [Cap task](#cap-task). Their stiffnesses are chosen, not measured. On the robot side, the
+  axial zero can be a newton or two off after a slip in the grip, the estimated height above the seat drifts
+  after slips and regrasps, the pad reads less than the true snap peak (4.9 N of 5.9 N at seed 2), and the
+  axial reading is noisy while the cap slides on the slot ring. The skills work around the first and report the
+  rest as they are.
 - **Rigid fingers, placeholder geometry** (Q3). No fin-ray compliance.
 - **Taxel order and shear signs are unconfirmed** (Q2).
 - **Edge contact does not show uneven z across rows** (open bug, see the phase table).
@@ -533,7 +672,10 @@ default lighting, flat-shaded dark arm).
 | `phase_checks.py` | phase 0-3 checkpoints |
 | `contact_study.py` | bench scorecard for the three contact models (`notes/contact_models.md`) |
 | `nut_scene.py`, `nut_task.py`, `run_nut_demo.py` | nut-threading task: scene, controller, entry point |
-| `tests/` | T1-T10 |
+| `cap_hidden.py`, `cap_scene.py`, `cap_mechanism.py` | cap task, hidden side: the classes and the verifier, the scene, the coded fastenings |
+| `cap_skills.py`, `cap_task.py`, `run_cap_demo.py` | cap task, robot side: touch skills, strategies, entry point and table |
+| `cap_bench.py` | the cap fastenings on a bench, without the arm |
+| `tests/` | T1-T10, the nut task, the cap task |
 | `notes/` | contact-parameter findings; a MuJoCo Warp contact tie with a repro script |
 | `calib/xela_raw_calib.json` | placeholder raw-count calibration |
 | `assets/trossen_wxai/` | unmodified WXAI MJCF and meshes, licence, source commit |
