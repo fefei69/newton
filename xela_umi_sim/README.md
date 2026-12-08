@@ -267,7 +267,7 @@ parses `cap_skills.py` and the strategy functions in `cap_task.py` to check this
 | `Push` | the force gives way (click), or after a ramp to 10 N | click or not, peak force, descent |
 | `Twist(direction, max_deg)` | hard stop (4 N of shear in the turning direction), drop, angle or wrist limit | angle turned, descent, peak shear |
 | `Regrasp(direction)` | grip settled | let go, turn back by a multiple of 60 deg, grip again |
-| `PullTest` | the pull reaches 3 N for 1.5 s, or the tool has risen 2 mm | lift, peak pull, held |
+| `PullTest` | the pull reaches 3 N for 1.5 s, or the tool has risen 2 mm; then back down | lift, peak pull, held |
 | `EaseOff`, `Release`, `retreat` | - | - |
 
 The axial force is the pad's shear along gravity relative to a zero: the cap hanging free after the pick, or
@@ -280,9 +280,11 @@ jump a millimetre or two when the fingers open; the centring keeps the cap in pl
 
 The zero can still be off by a newton or two after a regrasp (a free 40 g cap once read a 2.3 N pull), so no
 decision rests on the absolute reading. The pull test raises the tool at 4 mm/s and measures the pull from the
-reading at its own start, after the squeeze has settled; it stops raising at 3 N or after 2 mm. Fastened caps
-let the tool rise 0.2 to 0.6 mm at a 3.1 to 3.2 N pull; a thread turned the wrong way came up the full 2 mm. A
-cap on its thread holds even before it is tight, so the test tells loose from caught, not tight from loose.
+reading at its own start, after the squeeze has settled. It stops raising at 3 N or after 2 mm, then lowers
+the tool back to where it started, so a loose cap rests on its support again before anything else. Asked for
+3 N, fastened caps let the tool rise 0.26 to 0.56 mm at a measured 2.8 to 3.6 N; a thread turned the wrong way
+came up the full 2 mm. A cap on its thread holds even before it is tight, so the test tells loose from caught,
+not tight from loose.
 While twisting, a drop is judged against the reading's own level over the last half second: an absolute
 threshold made a 2 N zero error pause the turn every cycle.
 

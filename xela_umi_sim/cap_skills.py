@@ -692,7 +692,8 @@ class PullTest(Skill):
 
     The pull is measured from the pad's reading at the start, not from its zero, which a slip in the grip can
     leave a newton or two off. The tool rises at ``feed_max`` while the pull is below ``force``, by at most
-    ``pull_max_lift``; it then eases the force off.
+    ``pull_max_lift``; it then goes back down to where it started (a loose cap rests on its support again) and
+    eases the force off.
     """
 
     name = "pull_test"
@@ -701,7 +702,7 @@ class PullTest(Skill):
     def __init__(self, force: float | None = None, duration: float = 1.5):
         self.force = force
         self.duration = duration
-        self.timeout = duration + 3.5
+        self.timeout = duration + 4.5
 
     def start(self, robot):
         super().start(robot)
@@ -731,10 +732,17 @@ class PullTest(Skill):
             if pull < self.force:
                 r.pos[2] = min(r.pos[2] + cc.feed_max * r.dt, r.tcp_z() + cc.force_slack)
             if self.elapsed - self.since >= self.duration or self.lift >= cc.pull_max_lift:
+                self.stage, self.since = "return", self.elapsed
+            return
+        if self.stage == "return":
+            # put a loose cap back where it was: lower the tool to its starting height (by height, not by force:
+            # a hanging 40 g cap reads within half a newton of resting)
+            r.pos[2] = max(r.pos[2] - cc.feed_max * r.dt, r.tcp_z() - cc.force_slack)
+            if r.tcp_z() <= self.z0 + 0.05e-3 or self.elapsed - self.since >= 1.5:
                 self.stage, self.since = "ease", self.elapsed
             return
         r.follow(0.0, cc.force_slack)  # ease off before anything lets go
-        if self.elapsed - self.since >= 0.6:
+        if self.elapsed - self.since >= 0.4:
             held = self.lift < 0.5 * cc.pull_max_lift and self.max_pull >= 0.8 * self.force
             self.finish(True, held=held, lift_mm=1e3 * self.lift, max_pull=self.max_pull,
                         height_above_seat_mm=1e3 * r.height_above_seat())  # fmt: skip
