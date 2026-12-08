@@ -31,7 +31,7 @@ from xela_umi_sim.cap_task import STRATEGIES, run_cap_episode, summarize_cap
 OUTPUT_DIR = Path(__file__).resolve().parent / "outputs"
 
 
-def run_table(cfg, strategies, classes, seed: int, out: Path) -> dict:
+def run_table(cfg, strategies, classes, seed: int, out: Path, name: str = "cap_table") -> dict:
     """Run every strategy on every class; write the closed / not-closed table."""
     table: dict[str, dict[str, dict]] = {}
     for strategy in strategies:
@@ -48,13 +48,13 @@ def run_table(cfg, strategies, classes, seed: int, out: Path) -> dict:
                 "wall_time": round(episode.wall_time, 1),
             }
     out.mkdir(parents=True, exist_ok=True)
-    with open(out / "cap_table.json", "w") as f:
+    with open(out / f"{name}.json", "w") as f:
         json.dump({"seed": seed, "device": cfg.device, "table": table}, f, indent=2)
     lines = ["| strategy | " + " | ".join(classes) + " | closed |", "|---" * (len(classes) + 2) + "|"]
     for strategy, row in table.items():
         cells = ["yes" if row[c]["closed"] else "no" for c in classes]
         lines.append(f"| {strategy} | " + " | ".join(cells) + f" | {cells.count('yes')}/{len(classes)} |")
-    (out / "cap_table.md").write_text("\n".join(lines) + "\n")
+    (out / f"{name}.md").write_text("\n".join(lines) + "\n")
     print("\n".join(lines))
     return table
 
@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int, default=2, help="Seed of the slot angle and the snap force.")
     parser.add_argument("--strategy", default="expert", choices=STRATEGIES)
     parser.add_argument("--table", action="store_true", help="Run every strategy on every class (no video).")
+    parser.add_argument("--strategies", default=None, help="Comma-separated strategies for --table (default: all).")
+    parser.add_argument("--table-name", default="cap_table", help="Output name of --table.")
     parser.add_argument("--output-dir", type=Path, default=OUTPUT_DIR)
     parser.add_argument("--no-video", action="store_true")
     parser.add_argument("--renderer", default=None, choices=("auto", "gl", "camera", "rtx"))
@@ -80,8 +82,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.renderer is not None:
         cfg.video.renderer = args.renderer
     if args.table:
-        table = run_table(cfg, STRATEGIES, CLASSES, args.seed, args.output_dir)
-        return 0 if all(row["closed"] for row in table["expert"].values()) else 1
+        strategies = args.strategies.split(",") if args.strategies else list(STRATEGIES)
+        unknown = set(strategies) - set(STRATEGIES)
+        if unknown:
+            parser.error(f"unknown strategies: {sorted(unknown)}")
+        table = run_table(cfg, strategies, CLASSES, args.seed, args.output_dir, args.table_name)
+        return 0 if "expert" not in table or all(row["closed"] for row in table["expert"].values()) else 1
 
     episode = run_cap_episode(args.cap, args.strategy, cfg, seed=args.seed, record_frames=not args.no_video)
     print(summarize_cap(episode))

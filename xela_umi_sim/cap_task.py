@@ -38,7 +38,13 @@ from .cap_skills import (
 from .config import Config
 from .sim import Sim
 
-STRATEGIES = ("expert", "push", "turn-cw", "turn-ccw", "push+turn-cw", "push+turn-ccw")
+STRATEGIES = (
+    "expert", "push", "turn-cw", "turn-ccw", "push+turn-cw", "push+turn-ccw", "push+turn-cw+turn-ccw",
+    "push+turn-ccw+turn-cw",
+)  # fmt: skip
+"""The expert, and fixed scripts named by their steps in order."""
+FIXED_TURN_DEG = 630.0
+"""How far a fixed script turns at most before giving up on a stop [deg]: a thread needs about 560."""
 
 
 class CapSession:
@@ -274,9 +280,9 @@ def expert_strategy(session: CapSession) -> dict:
 
 
 def fixed_script(session: CapSession, name: str) -> dict:
-    """Run a fixed sequence with no decisions: ``push``, ``turn-cw``, ``turn-ccw``, ``push+turn-cw`` or
-    ``push+turn-ccw``. A turn goes on, regrasping, until a hard stop or two turns, pausing whenever the cap
-    drops."""
+    """Run a fixed sequence of steps with no decisions, e.g. ``push+turn-cw``: after the landing, each step of
+    the name in order. ``push`` is the push test; ``turn-cw`` and ``turn-ccw`` turn, regrasping, until a hard stop
+    or :data:`FIXED_TURN_DEG`, pausing whenever the cap drops."""
     r = session.robot
     trail: list[str] = []
     if not session.run(pick(r))["ok"]:
@@ -284,13 +290,16 @@ def fixed_script(session: CapSession, name: str) -> dict:
     session.run(carry_to_base(r))
     land = session.run(LowerUntilContact())
     trail.append(f"landed {land['height_above_seat_mm']:+.1f} mm above the seat")
-    if "push" in name:
-        push = session.run(Push())
-        trail.append(f"push: {'click' if push['clicked'] else 'no click'}")
-    if "turn" in name:
-        direction = -1 if name.endswith("cw") and not name.endswith("ccw") else 1
-        turn = turn_until_stop(session, direction, 720.0, pause_on_drop=True)
-        trail.append(f"turn {direction_name(direction)}: {turn['stop']} after {turn['turned_deg']:.0f} deg")
+    for step in name.split("+"):
+        if step == "push":
+            push = session.run(Push())
+            trail.append(f"push: {'click' if push['clicked'] else 'no click'}")
+        elif step in ("turn-cw", "turn-ccw"):
+            direction = -1 if step == "turn-cw" else 1
+            turn = turn_until_stop(session, direction, FIXED_TURN_DEG, pause_on_drop=True)
+            trail.append(f"turn {direction_name(direction)}: {turn['stop']} after {turn['turned_deg']:.0f} deg")
+        else:
+            raise ValueError(f"unknown step {step!r} in {name!r}")
     pull = _finish(session)
     trail.append(f"pull: lifted {pull['lift_mm']:.2f} mm")
     return {"trail": trail, "pull_held": pull["held"]}

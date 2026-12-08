@@ -433,18 +433,20 @@ class Push(Skill):
         cc = robot.cc
         self.max_force = cc.push_max if self.max_force is None else self.max_force
         self.ramp_time = cc.push_ramp_time if self.ramp_time is None else self.ramp_time
-        self.timeout = self.ramp_time + 3.0
+        self.timeout = self.ramp_time + 6.0
         self.z0 = robot.tcp_z()
         self.peak = 0.0
         self.z_at_peak = self.z0
         self.clicked = False
+        self.regrip_since: float | None = None
         self.easing_since: float | None = None
         """Time [s, skill clock] since which the push eases off to the follow force: after a click or the ramp."""
         self.z_history = [self.z0] * 5
 
     def step(self):
         r, cc = self.robot, self.robot.cc
-        r.grip(cc.force_grip)  # squeeze harder, so the cap does not slip up through the fingers
+        if self.regrip_since is None:
+            r.grip(cc.force_grip)  # squeeze harder, so the cap does not slip up through the fingers
         push = r.axial_push()
         z = r.tcp_z()
         self.z_history = [*self.z_history[1:], z]
@@ -464,13 +466,27 @@ class Push(Skill):
                 r.events.append((r.time, "click"))
             elif s >= 1.0 and self.elapsed >= self.ramp_time + 0.2:
                 self.easing_since = self.elapsed
-        else:
-            # ease off to the follow force before handing over, so the next skill starts without stored force
-            target = cc.follow_push
+        elif self.regrip_since is None:
+            # ease the force off, so the arm stores none when the fingers open (it would drop the tool and shove
+            # the cap aside)
+            target = 0.0
             since = self.elapsed - self.easing_since
-            if (abs(push - cc.follow_push) < 0.5 and since >= 0.4) or since >= 2.0:
-                self.finish(True, clicked=self.clicked, peak_force=self.peak, descent_mm=1e3 * (self.z0 - z),
-                            height_above_seat_mm=1e3 * r.height_above_seat())  # fmt: skip
+            if (abs(push) < 0.3 and since >= 0.4) or since >= 2.5:
+                self.result = {"clicked": self.clicked, "peak_force": self.peak, "descent_mm": 1e3 * (self.z0 - z),
+                               "height_above_seat_mm": 1e3 * r.height_above_seat()}  # fmt: skip
+                self.regrip_since = self.elapsed
+                r.open(cc.release_opening)
+                r.phase = "release"
+        else:
+            # the cap slips in the fingers under the push, and the pad's axial reading no longer starts from zero:
+            # let go and take the cap again, and zero the reading with the cap resting on the base
+            since = self.elapsed - self.regrip_since
+            if since >= 0.4:
+                r.phase = "grasp"
+                if r.grip() and since >= 0.8:
+                    r.baseline = r.shear_along_gravity()
+                    self.finish(True, **self.result)
+            return
         r.follow(target, cc.force_slack)
 
 
@@ -504,7 +520,8 @@ class Twist(Skill):
         cc = robot.cc
         self.rate = math.radians(cc.turn_rate_deg if self.rate_deg is None else self.rate_deg)
         self.stop_shear = cc.hard_stop_shear if self.stop_shear is None else self.stop_shear
-        self.timeout = math.radians(self.max_deg) / self.rate + 4.0
+        # room for pauses and for settling after a drop
+        self.timeout = 2.0 * math.radians(self.max_deg) / self.rate + 6.0
         self.yaw0 = robot.yaw
         self.z0 = robot.tcp_z()
         self.sign = robot.turning_sign(self.direction)
@@ -514,10 +531,16 @@ class Twist(Skill):
         self.z_history = [self.z0] * 30
         self.dropped_at: float | None = None
         self.dropped_deg = 0.0
+        self.paused_at: float | None = None
+        self.pauses = 0
+        self.back = 0
         self.speed = 0.0
 
     def _turned(self) -> float:
         return self.direction * (self.robot.yaw - self.yaw0)
+
+    def give_up(self):
+        self._finish("timeout", ok=False)
 
     def _finish(self, stop: str, ok: bool = True):
         r = self.robot
@@ -526,6 +549,8 @@ class Twist(Skill):
                     height_above_seat_mm=1e3 * r.height_above_seat(), tool_yaw_deg=math.degrees(r.yaw))  # fmt: skip
         if self.dropped_at is not None:
             self.info["dropped_after_deg"] = self.dropped_deg
+        if self.pauses:
+            self.info["pauses"] = self.pauses
 
     def step(self):
         r, cc = self.robot, self.robot.cc
@@ -535,8 +560,11 @@ class Twist(Skill):
         z = r.tcp_z()
         self.z_history = [*self.z_history[1:], z]
         if self.dropped_at is not None:
-            # stopped turning on a drop: follow the cap down until it rests again
-            settled = push >= 0.6 * cc.follow_push and self.elapsed - self.dropped_at >= 0.3
+            # stopped turning on a drop: follow the cap down until it rests again (the force is back and the
+            # tool has stopped sinking)
+            self.back = self.back + 1 if push >= 0.6 * cc.follow_push else 0
+            still = abs(self.z_history[-10] - z) < 0.05e-3
+            settled = self.back >= 5 and still and self.elapsed - self.dropped_at >= 0.3
             if settled or self.elapsed - self.dropped_at >= 2.0:
                 self._finish("dropped")
             return
@@ -548,14 +576,30 @@ class Twist(Skill):
             self._finish("hard stop")
             return
         # a drop: the cap loses its support and the tool sinks after it, faster than any thread draws it down
-        # (0.5 mm in 0.3 s; a thread advances 2 mm per turn)
+        # (a thread advances 2 mm per turn). A slot is only about 10 deg wider than a lug, so at the first sign the
+        # turn pauses and gives the cap time to sink; if the tool has not sunk 0.5 mm after 0.5 s, or the support
+        # comes back, the turn goes on.
         self.lost = self.lost + 1 if push < cc.lost_support * cc.follow_push else 0
-        sinking = self.z_history[0] - z >= 0.5e-3
-        if self.stop_on_drop and self.lost >= 3 and sinking and self.elapsed > 0.2:
-            self.dropped_at = self.elapsed
-            self.dropped_deg = math.degrees(self._turned())
-            r.events.append((r.time, "drop"))
-            return
+        if self.stop_on_drop:
+            # the support goes, or the tool sinks faster than a thread draws it (0.15 mm in 0.1 s against at most
+            # 0.05 mm at 90 deg/s)
+            sinking = max(self.z_history[-10:]) - z >= 0.15e-3
+            if self.paused_at is None and (self.lost >= 2 or sinking) and self.elapsed > 0.2:
+                self.paused_at = self.elapsed
+                self.pauses += 1
+            if self.paused_at is not None:
+                if max(self.z_history) - z >= 0.5e-3:
+                    self.back = 0
+                    self.dropped_at = self.elapsed
+                    self.dropped_deg = math.degrees(self._turned())
+                    r.events.append((r.time, "drop"))
+                    return
+                self.back = self.back + 1 if push >= 0.6 * cc.follow_push else 0
+                if self.back >= 3 or self.elapsed - self.paused_at >= 0.5:
+                    self.paused_at = None
+                    self.speed = 0.0
+                else:
+                    return
         limit = math.radians(cc.wrist_limit_deg)
         if self._turned() >= math.radians(self.max_deg) - 1e-6:
             self._finish("angle")
@@ -588,14 +632,19 @@ class Regrasp(Skill):
         # the furthest yaw on the far side that keeps the grip on the hexagon's flats
         k = math.floor((limit + self.direction * yaw) / HEX_STEP_DEG)
         self.target = yaw - self.direction * k * HEX_STEP_DEG
-        self.stage = "release"
+        self.stage = "ease"
         self.stage_t = self.elapsed
-        robot.open(cc.release_opening)
 
     def step(self):
         r = self.robot
         t = self.elapsed - self.stage_t
-        if self.stage == "release" and t >= 0.5:
+        if self.stage == "ease":
+            # take the axial force off first, so the arm stores none when the fingers open
+            r.follow(0.0)
+            if (abs(r.axial_push()) < 0.3 and t >= 0.2) or t >= 1.0:
+                self.stage, self.stage_t = "release", self.elapsed
+                r.open(r.cc.release_opening)
+        elif self.stage == "release" and t >= 0.5:
             self.stage, self.stage_t = "return", self.elapsed
             self.move = Move(r.pos.copy(), r.pos.copy(), r.yaw, math.radians(self.target), 1.5)
             r.phase = "move"
@@ -608,8 +657,8 @@ class Regrasp(Skill):
                 r.phase = "grasp"
         elif self.stage == "grasp":
             if r.grip() and t >= 0.4:
-                # the cap rests on the base now: count the present shear as the follow force
-                r.baseline = r.shear_along_gravity() + r.cc.follow_push
+                # the cap rests on the base and the tool does not press: this is the zero of the axial reading
+                r.baseline = r.shear_along_gravity()
                 self.finish(True, tool_yaw_deg=math.degrees(r.yaw), pad_force=r.pad_force())
             elif t >= 3.0:
                 self.finish(False, stop="no grip", tool_yaw_deg=math.degrees(r.yaw), pad_force=r.pad_force())

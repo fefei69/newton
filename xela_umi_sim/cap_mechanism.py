@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Coded fastenings of the cap task: the thread and the snap, as forces on the cap applied every step.
+"""Coded parts of the cap task: the thread, the snap and the centring, as forces on the cap applied every step.
 
-A twist-lock is contact geometry (``cap_scene.py``) and needs nothing here. The thread and the snap would need
-fine geometry that the CPU contact pipeline cannot resolve, so they are force laws on the cap, evaluated from its
-pose at the start of every physics step (a :attr:`xela_umi_sim.sim.Sim.step_hooks` entry):
+A twist-lock's slots are contact geometry (``cap_scene.py``). The thread and the snap would need fine geometry
+that the CPU contact pipeline cannot resolve, so they are force laws on the cap, evaluated from its pose at the
+start of every physics step (a :attr:`xela_umi_sim.sim.Sim.step_hooks` entry):
+
+* **centring**, every kind: a cap within 2 mm of the base axis and down at its landing height is drawn onto the
+  axis by a stiff radial spring, the stand-in for its skirt riding on the base's neck (both are drawn only);
 
 * **thread**: the cap first rests on the thread's start at the landing height. Turned in the closing direction
   it engages and is then held on a helix of the configured pitch, both ways, by a stiff axial spring. A running
@@ -35,7 +38,7 @@ def _wrap(angle: float) -> float:
 
 
 class CapMechanism:
-    """Force law of a threaded or snap cap; a no-op for a twist-lock.
+    """Force law of a cap: centring for every kind, plus the thread or the snap.
 
     Args:
         scene: :class:`xela_umi_sim.cap_scene.CapScene`.
@@ -75,11 +78,6 @@ class CapMechanism:
         return self.phi_max / (2.0 * math.pi)
 
     def __call__(self, sim) -> None:
-        if self.spec.kind == "twist":
-            # contact geometry does the work; still reset the cap's external force every step, which other hooks
-            # (the bench's virtual hand) add to
-            sim.set_body_force(self.body)
-            return
         cc, sc = self.cc, self.scene
         q = sim.body_q()[self.body]
         qd = sim.state.body_qd.numpy()[self.body]
@@ -96,10 +94,10 @@ class CapMechanism:
         held = self.held(sim)
         if self.spec.kind == "thread":
             force, torque = self._thread(sim, near, bottom, vz, dyaw, held, float(qd[5]))
-        else:
+        elif self.spec.kind == "snap":
             force = self._snap(sim, near, bottom, vz)
         if near or self.engaged or self.snapped:
-            # the thread or the latch keeps the cap on the axis
+            # every cap's skirt centres it on the base's neck, and the thread or the latch keeps it there
             force[0] += -cc.radial_ke * dx - cc.radial_kd * float(qd[0])
             force[1] += -cc.radial_ke * dy - cc.radial_kd * float(qd[1])
         self.force, self.torque = force, torque

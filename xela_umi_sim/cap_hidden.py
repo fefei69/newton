@@ -79,8 +79,8 @@ def verify(scene, sim, spec: CapSpec, mechanism) -> dict:
     """Score the end of an episode from ground truth.
 
     The cap counts as closed when it is on the base axis, upright, down on the seat, and its fastening is done:
-    a thread turned past the seat into a torque of at least ``tight_torque``, a twist-lock turned well under the
-    rim, a snap snapped.
+    a thread tightened into a seat torque of at least ``tight_torque`` and still turned to within 5 deg of the seat
+    (not backed off since), a twist-lock turned well under the rim, a snap snapped.
 
     Args:
         scene: :class:`xela_umi_sim.cap_scene.CapScene`.
@@ -108,8 +108,9 @@ def verify(scene, sim, spec: CapSpec, mechanism) -> dict:
     }
     if spec.kind == "thread":
         torque = mechanism.max_seat_torque
-        fastened = torque >= mechanism.tight_torque
-        out.update(max_seat_torque=torque, closing_turns=mechanism.max_turns)
+        backed_off = math.degrees(mechanism.phi_seat - mechanism.phi)
+        fastened = torque >= mechanism.tight_torque and backed_off <= 5.0
+        out.update(max_seat_torque=torque, closing_turns=mechanism.max_turns, backed_off_from_seat_deg=backed_off)
     elif spec.kind == "twist":
         turned = lug_angle_from_slot(scene.cfg, spec, yaw)
         fastened = turned >= 0.6 * cc.lock_deg
