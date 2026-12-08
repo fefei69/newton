@@ -85,9 +85,19 @@ empty folder outside the repository, so it finds no memory, CLAUDE.md or AGENTS.
   as a fresh probe (no fake thread signature); pulls of 2 and 4 N and a 2 N push behave as described.
 - The API request was built offline against the installed SDK (a mock transport answered 400): the parameters
   are accepted and an API error comes back as an exception, not as a silent stop.
-- **One episode with Claude, API route** (2026-12-08, `claude-opus-5-5`, effort high, snap cap, seed 2):
-  closed, answer correct, 11 tool calls, 25 s simulated, about 3 min of wall time. Claude did not push
-  first: it twisted both ways, saw that the cap sank 0.5 mm and then stopped (no thread), found it lifted
-  freely in a pull test, then pushed to 8 N, felt the click at 4.6 N and confirmed with a second pull. Tokens:
-  2.4k output, 35k read from the prompt cache, 5.7k written to it, 24 uncached input. The Claude Code route has
-  not run.
+- **Claude, API route, all five classes** (2026-12-08, `claude-opus-5-5`, effort high, seed 2, one episode each):
+
+  | Cap | Closed | Answer | Tool calls | Simulated | Wall | Output tokens | Cache read / written |
+  |---|---|---|---|---|---|---|---|
+  | snap | yes | snap | 11 | 25.5 s | 2.7 min | 2.4k | 35k / 5.7k |
+  | thread-cw | yes | thread-cw | 11 | 28.8 s | 2.8 min | 1.4k | 35k / 2.3k |
+  | thread-ccw | yes | thread-ccw | 12 | 31.0 s | 3.2 min | 2.1k | 43k / 2.9k |
+  | twist-cw | yes | twist-cw | 7 | 16.5 s | 1.7 min | 1.1k | 16k / 3.7k |
+  | twist-ccw | yes | twist-ccw | 9 | 18.6 s | 2.1 min | 2.2k | 29k / 2.7k |
+
+  The scripted expert needs 6 to 11 calls. Claude found its own order. On the snap it twisted first, saw
+  the cap sink 0.5 mm and stop (not a thread), found it loose in a pull test, then pushed and felt the click.
+  On the twist-ccw cap, clockwise stopped after 10 deg; it checked with a pull test (loose), then locked
+  counter-clockwise. On thread-ccw, clockwise did nothing and counter-clockwise drew the cap down; it ran the
+  cap to a hard stop and confirmed tightness with a pull and a last short turn. One seed and one episode per
+  class: a first result, not a rate. The Claude Code route has not run.
