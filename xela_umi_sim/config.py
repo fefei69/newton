@@ -597,7 +597,7 @@ class CapCfg:
 
     # --- coded mechanisms (thread and snap)
     engage_radius: float = 0.002
-    """Off-axis distance within which the coded mechanisms act on the cap [m]."""
+    """Off-axis distance within which the coded mechanisms and the centring act on the cap [m]."""
     radial_ke: float = 2.0e4
     """Centring stiffness of a seated or engaged coded mechanism [N/m]."""
     radial_kd: float = 20.0
@@ -682,11 +682,14 @@ class CapCfg:
     """Shear across the finger, in the turning direction, that counts as a hard stop or as tight [N]."""
     stop_samples: int = 2
     lost_support: float = 0.3
-    """Fraction of the follow force below which the cap counts as having dropped while turning."""
+    """While turning, the support counts as lost when the axial reading falls below its recent level by
+    (1 - lost_support) times the follow force."""
     push_max: float = 10.0
     """Largest axial force of the push test [N]."""
     push_ramp_time: float = 1.5
     pull_force: float = 3.0
+    pull_max_lift: float = 0.002
+    """The pull test stops raising the tool after this lift [m]; a fastened cap lets it rise about 0.4 mm."""
     retreat_height: float = 0.060
 
     phase_names: tuple[str, ...] = (

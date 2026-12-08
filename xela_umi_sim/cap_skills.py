@@ -322,6 +322,21 @@ class Release(Skill):
             self.finish(force < 0.1, pad_force=force)
 
 
+class EaseOff(Skill):
+    """Bring the axial force on the pad to zero, so that opening the fingers does not drop or lift the tool."""
+
+    name = "ease_off"
+    phase = "twist"
+    timeout = 1.5
+
+    def step(self):
+        r = self.robot
+        r.grip()
+        r.follow(0.0)
+        if (self.elapsed >= 0.2 and abs(r.axial_push()) < 0.3) or self.elapsed >= 1.0:
+            self.finish(True, axial_push=r.axial_push())
+
+
 class Sequence(Skill):
     """Several skills in a row, reported as one; stops at the first that fails."""
 
@@ -529,6 +544,8 @@ class Twist(Skill):
         self.count = 0
         self.lost = 0
         self.z_history = [self.z0] * 30
+        self.push_history: list[float] | None = None
+        self.ref = 0.0
         self.dropped_at: float | None = None
         self.dropped_deg = 0.0
         self.paused_at: float | None = None
@@ -559,10 +576,14 @@ class Twist(Skill):
         push = r.axial_push()
         z = r.tcp_z()
         self.z_history = [*self.z_history[1:], z]
+        # the axial reading's zero can be a newton or two off after a slip or a regrasp, so the support is judged
+        # against the reading's own level over the 0.4 s before the last 0.1 s, not against zero
+        self.push_history = [push] * 50 if self.push_history is None else [*self.push_history[1:], push]
+        level = float(np.median(self.push_history[:40]))
         if self.dropped_at is not None:
             # stopped turning on a drop: follow the cap down until it rests again (the force is back and the
             # tool has stopped sinking)
-            self.back = self.back + 1 if push >= 0.6 * cc.follow_push else 0
+            self.back = self.back + 1 if push >= self.ref - 0.4 * cc.follow_push else 0
             still = abs(self.z_history[-10] - z) < 0.05e-3
             settled = self.back >= 5 and still and self.elapsed - self.dropped_at >= 0.3
             if settled or self.elapsed - self.dropped_at >= 2.0:
@@ -579,7 +600,8 @@ class Twist(Skill):
         # (a thread advances 2 mm per turn). A slot is only about 10 deg wider than a lug, so at the first sign the
         # turn pauses and gives the cap time to sink; if the tool has not sunk 0.5 mm after 0.5 s, or the support
         # comes back, the turn goes on.
-        self.lost = self.lost + 1 if push < cc.lost_support * cc.follow_push else 0
+        lost = push < level - (1.0 - cc.lost_support) * cc.follow_push and self.elapsed > 0.5
+        self.lost = self.lost + 1 if lost else 0
         if self.stop_on_drop:
             # the support goes, or the tool sinks faster than a thread draws it (0.15 mm in 0.1 s against at most
             # 0.05 mm at 90 deg/s)
@@ -587,6 +609,7 @@ class Twist(Skill):
             if self.paused_at is None and (self.lost >= 2 or sinking) and self.elapsed > 0.2:
                 self.paused_at = self.elapsed
                 self.pauses += 1
+                self.ref = level
             if self.paused_at is not None:
                 if max(self.z_history) - z >= 0.5e-3:
                     self.back = 0
@@ -594,7 +617,7 @@ class Twist(Skill):
                     self.dropped_deg = math.degrees(self._turned())
                     r.events.append((r.time, "drop"))
                     return
-                self.back = self.back + 1 if push >= 0.6 * cc.follow_push else 0
+                self.back = self.back + 1 if push >= self.ref - 0.4 * cc.follow_push else 0
                 if self.back >= 3 or self.elapsed - self.paused_at >= 0.5:
                     self.paused_at = None
                     self.speed = 0.0
@@ -665,7 +688,12 @@ class Regrasp(Skill):
 
 
 class PullTest(Skill):
-    """Pull the cap up with ``force`` [N] for ``duration`` [s]; a fastened cap barely moves, a loose one comes up."""
+    """Raise the tool to pull on the cap with ``force`` [N]; a fastened cap holds the tool back, a loose one comes up.
+
+    The pull is measured from the pad's reading at the start, not from its zero, which a slip in the grip can
+    leave a newton or two off. The tool rises at ``feed_max`` while the pull is below ``force``, by at most
+    ``pull_max_lift``; it then eases the force off.
+    """
 
     name = "pull_test"
     phase = "pull"
@@ -673,26 +701,41 @@ class PullTest(Skill):
     def __init__(self, force: float | None = None, duration: float = 1.5):
         self.force = force
         self.duration = duration
-        self.timeout = duration + 1.0
+        self.timeout = duration + 3.5
 
     def start(self, robot):
         super().start(robot)
         self.force = robot.cc.pull_force if self.force is None else self.force
         self.z0 = robot.tcp_z()
+        self.readings: list[float] = []
+        self.f0 = None
         self.lift = 0.0
         self.max_pull = 0.0
+        self.stage = "zero"
+        self.since = 0.0
 
     def step(self):
         r, cc = self.robot, self.robot.cc
-        r.grip(cc.force_grip)
-        if self.elapsed < self.duration:
-            r.follow(-self.force, cc.force_slack)
+        settled = r.grip(cc.force_grip)
+        if self.stage == "zero":  # hold still, squeeze, and take the starting reading once the grip has settled
+            if settled:
+                self.readings.append(r.axial_push())
+            if len(self.readings) >= 10 or self.elapsed >= 1.0:
+                self.f0 = float(np.mean(self.readings[-5:] or [r.axial_push()]))
+                self.stage, self.since = "pull", self.elapsed
+            return
+        if self.stage == "pull":
+            pull = self.f0 - r.axial_push()
+            self.max_pull = max(self.max_pull, pull)
             self.lift = max(self.lift, r.tcp_z() - self.z0)
-            self.max_pull = max(self.max_pull, -r.axial_push())
-        elif self.elapsed < self.duration + 0.4:
-            r.follow(0.0, cc.force_slack)  # ease off
-        else:
-            held = self.lift < 1.5e-3 and self.max_pull >= 0.6 * self.force
+            if pull < self.force:
+                r.pos[2] = min(r.pos[2] + cc.feed_max * r.dt, r.tcp_z() + cc.force_slack)
+            if self.elapsed - self.since >= self.duration or self.lift >= cc.pull_max_lift:
+                self.stage, self.since = "ease", self.elapsed
+            return
+        r.follow(0.0, cc.force_slack)  # ease off before anything lets go
+        if self.elapsed - self.since >= 0.6:
+            held = self.lift < 0.5 * cc.pull_max_lift and self.max_pull >= 0.8 * self.force
             self.finish(True, held=held, lift_mm=1e3 * self.lift, max_pull=self.max_pull,
                         height_above_seat_mm=1e3 * r.height_above_seat())  # fmt: skip
 

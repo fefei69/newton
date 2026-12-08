@@ -5,8 +5,11 @@ A twist-lock's slots are contact geometry (``cap_scene.py``). The thread and the
 that the CPU contact pipeline cannot resolve, so they are force laws on the cap, evaluated from its pose at the
 start of every physics step (a :attr:`xela_umi_sim.sim.Sim.step_hooks` entry):
 
-* **centring**, every kind: a cap within 2 mm of the base axis and down at its landing height is drawn onto the
-  axis by a stiff radial spring, the stand-in for its skirt riding on the base's neck (both are drawn only);
+* **centring**, every kind: a cap within 2 mm of the base axis whose skirt reaches over the neck (its bottom
+  less than the skirt's depth above the landing height) is drawn onto the axis by a stiff radial spring, the
+  stand-in for the skirt riding on the neck (both are drawn only);
+* **the neck's top**, thread and snap: a cap over the neck but too far off the axis to engage rests on the
+  landing height instead of passing through the drawn neck (a twist-lock's lugs rest on its slot ring);
 
 * **thread**: the cap first rests on the thread's start at the landing height. Turned in the closing direction
   it engages and is then held on a helix of the configured pitch, both ways, by a stiff axial spring. A running
@@ -89,6 +92,7 @@ class CapMechanism:
         offset = math.hypot(dx, dy)
         vz = float(qd[2])
         near = offset <= cc.engage_radius and bottom <= sc.land_z + 0.5e-3
+        skirt_on = offset <= cc.engage_radius and bottom <= sc.land_z + cc.skirt_depth
         force = np.zeros(3)
         torque = 0.0
         held = self.held(sim)
@@ -96,7 +100,11 @@ class CapMechanism:
             force, torque = self._thread(sim, near, bottom, vz, dyaw, held, float(qd[5]))
         elif self.spec.kind == "snap":
             force = self._snap(sim, near, bottom, vz)
-        if near or self.engaged or self.snapped:
+        if self.spec.kind != "twist" and not (near or self.engaged or self.snapped):
+            if offset <= cc.neck_radius + cc.skirt_radius and bottom < sc.land_z:
+                # off the axis, the cap rests on the neck's top
+                force[2] += max(-cc.axial_ke * (bottom - sc.land_z) - cc.axial_kd * vz, 0.0)
+        if skirt_on or self.engaged or self.snapped:
             # every cap's skirt centres it on the base's neck, and the thread or the latch keeps it there
             force[0] += -cc.radial_ke * dx - cc.radial_kd * float(qd[0])
             force[1] += -cc.radial_ke * dy - cc.radial_kd * float(qd[1])
