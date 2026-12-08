@@ -85,4 +85,9 @@ empty folder outside the repository, so it finds no memory, CLAUDE.md or AGENTS.
   as a fresh probe (no fake thread signature); pulls of 2 and 4 N and a 2 N push behave as described.
 - The API request was built offline against the installed SDK (a mock transport answered 400): the parameters
   are accepted and an API error comes back as an exception, not as a silent stop.
-- **No episode with Claude has run yet**, through either route: both need credentials and are billed.
+- **One episode with Claude, API route** (2026-12-08, `claude-opus-5-5`, effort high, snap cap, seed 2):
+  closed, answer correct, 11 tool calls, 25 s simulated, about 3 min of wall time. Claude did not push
+  first: it twisted both ways, saw that the cap sank 0.5 mm and then stopped (no thread), found it lifted
+  freely in a pull test, then pushed to 8 N, felt the click at 4.6 N and confirmed with a second pull. Tokens:
+  2.4k output, 35k read from the prompt cache, 5.7k written to it, 24 uncached input. The Claude Code route has
+  not run.

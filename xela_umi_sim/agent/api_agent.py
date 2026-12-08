@@ -279,6 +279,7 @@ def main(argv: list[str] | None = None) -> int:
     import warp as wp  # noqa: PLC0415
 
     wp.config.quiet = True
+    wp.config.log_level = wp.LOG_WARNING  # no module-load lines between the tool calls
     from xela_umi_sim.cap_scene import cap_config  # noqa: PLC0415
 
     cfg = cap_config()
