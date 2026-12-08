@@ -1,0 +1,3 @@
+# Agent layer of the cap task (xela_umi_sim/agent); the simulation itself needs only the repo environment.
+anthropic[mcp]>=2.18
+mcp>=2.3
